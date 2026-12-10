@@ -3,6 +3,7 @@ package com.xjcam.car
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.SurfaceTexture
+import android.os.Build
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.util.Size
@@ -21,6 +22,12 @@ object CameraInventory {
         val cameras = JSONArray()
         result.put("package", context.packageName)
         result.put("cameraCount", manager.cameraIdList.size)
+        val concurrentSets = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            manager.concurrentCameraIds
+        } else emptySet()
+        result.put("concurrentCameraIdSets", JSONArray().apply {
+            concurrentSets.forEach { ids -> put(JSONArray().apply { ids.forEach { put(it) } }) }
+        })
 
         for (cameraId in manager.cameraIdList) {
             val chars = manager.getCameraCharacteristics(cameraId)
@@ -28,6 +35,7 @@ object CameraInventory {
             val sizes = map?.getOutputSizes(SurfaceTexture::class.java).orEmpty()
             val fpsRanges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
             val capabilities = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+            val physicalIds = if (Build.VERSION.SDK_INT >= 28) chars.physicalCameraIds else emptySet()
             val item = JSONObject()
                 .put("cameraId", cameraId)
                 .put("hardwareLevel", chars.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)?.let(::hardwareLevelName) ?: "unknown")
@@ -37,6 +45,7 @@ object CameraInventory {
                 .put("surfaceTextureSizes", sizesToJson(sizes))
                 .put("aeTargetFpsRanges", fpsRangesToJson(fpsRanges?.toList().orEmpty()))
                 .put("capabilities", intArrayToJson(capabilities))
+                .put("physicalCameraIds", JSONArray().apply { physicalIds.forEach { put(it) } })
             cameras.put(item)
         }
         result.put("cameras", cameras)
