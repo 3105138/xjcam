@@ -1,0 +1,25 @@
+services:
+  signaling:
+    image: node:20-alpine
+    working_dir: /srv/xjcam
+    command: sh -c "npm install --omit=dev && npm start"
+    volumes:
+      - ./server:/srv/xjcam
+    environment:
+      PORT: 8080
+      XJCAM_DEVICE_TOKEN: ${XJCAM_DEVICE_TOKEN:?Set XJCAM_DEVICE_TOKEN in .env}
+      XJCAM_PHONE_TOKEN: ${XJCAM_PHONE_TOKEN:?Set XJCAM_PHONE_TOKEN in .env}
+      RTMP_PUBLIC_BASE: ${RTMP_PUBLIC_BASE:-rtmp://127.0.0.1:1935}
+      HLS_PUBLIC_BASE: ${HLS_PUBLIC_BASE:-http://127.0.0.1:8888}
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+
+  mediamtx:
+    image: bluenviron/mediamtx:1.11.3
+    volumes:
+      - ./deploy/mediamtx.yml:/mediamtx.yml:ro
+    ports:
+      - "1935:1935"
+      - "8888:8888"
+    restart: unless-stopped

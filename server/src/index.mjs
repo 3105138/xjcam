@@ -1,0 +1,156 @@
+import http from 'node:http';
+import crypto from 'node:crypto';
+import { WebSocketServer, WebSocket } from 'ws';
+
+const PORT = Number(process.env.PORT ?? 8080);
+const DEVICE_TOKEN = process.env.XJCAM_DEVICE_TOKEN ?? '';
+const PHONE_TOKEN = process.env.XJCAM_PHONE_TOKEN ?? '';
+const RTMP_PUBLIC_BASE = (process.env.RTMP_PUBLIC_BASE ?? 'rtmp://127.0.0.1:1935').replace(/\/$/, '');
+const HLS_PUBLIC_BASE = (process.env.HLS_PUBLIC_BASE ?? 'http://127.0.0.1:8888').replace(/\/$/, '');
+const sessions = new Map();
+const devices = new Map();
+const phones = new Map();
+
+function safeEqual(a, b) {
+  const left = Buffer.from(String(a));
+  const right = Buffer.from(String(b));
+  return left.length === right.length && crypto.timingSafeEqual(left, right);
+}
+function send(ws, payload) {
+  if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(payload));
+}
+function safeId(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(value);
+}
+function auth(role, token) {
+  const expected = role === 'device' ? DEVICE_TOKEN : PHONE_TOKEN;
+  return expected.length >= 24 && safeEqual(token, expected);
+}
+function sessionKey(deviceId) { return `xjcam/${deviceId}/${crypto.randomUUID()}`; }
+
+const server = http.createServer((req, res) => {
+  if (req.url === '/health' && req.method === 'GET') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, devicesOnline: devices.size, activeSessions: sessions.size }));
+    return;
+  }
+  res.writeHead(404, { 'content-type': 'application/json' });
+  res.end(JSON.stringify({ error: 'not_found' }));
+});
+const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+server.on('upgrade', (req, socket, head) => {
+  if (req.url !== '/ws') { socket.destroy(); return; }
+  wss.handleUpgrade(req, socket, head, ws => wss.emit('connection', ws, req));
+});
+
+wss.on('connection', ws => {
+  ws.isAlive = true;
+  ws.on('pong', () => { ws.isAlive = true; });
+  ws.on('message', raw => {
+    let msg;
+    try { msg = JSON.parse(raw.toString()); } catch { send(ws, { type: 'error', code: 'invalid_json' }); return; }
+
+    if (msg.type === 'hello') {
+      if (!['device', 'phone'].includes(msg.role) || !auth(msg.role, msg.token)) {
+        send(ws, { type: 'error', code: 'unauthorized' });
+        ws.close(1008, 'unauthorized');
+        return;
+      }
+      if (msg.role === 'device') {
+        if (!safeId(msg.deviceId)) { ws.close(1008, 'invalid_device_id'); return; }
+        const previous = devices.get(msg.deviceId);
+        if (previous && previous !== ws) previous.close(4001, 'replaced_by_new_connection');
+        ws.role = 'device';
+        ws.deviceId = msg.deviceId;
+        devices.set(msg.deviceId, ws);
+        send(ws, { type: 'welcome', heartbeatSeconds: 25, protocolVersion: 1 });
+      } else {
+        ws.role = 'phone';
+        ws.phoneId = crypto.randomUUID();
+        phones.set(ws.phoneId, ws);
+        send(ws, { type: 'welcome', heartbeatSeconds: 25, protocolVersion: 1 });
+      }
+      return;
+    }
+
+    if (!ws.role) { send(ws, { type: 'error', code: 'hello_required' }); return; }
+
+    if (ws.role === 'phone' && msg.type === 'watch_start') {
+      if (!safeId(msg.deviceId)) { send(ws, { type: 'error', code: 'invalid_device_id' }); return; }
+      const device = devices.get(msg.deviceId);
+      if (!device || device.readyState !== WebSocket.OPEN) {
+        send(ws, { type: 'watch_error', code: 'device_offline', deviceId: msg.deviceId });
+        return;
+      }
+      const path = sessionKey(msg.deviceId);
+      const sessionId = crypto.randomUUID();
+      const pushUrl = `${RTMP_PUBLIC_BASE}/${path}`;
+      const hlsUrl = `${HLS_PUBLIC_BASE}/${path}/index.m3u8`;
+      const session = { sessionId, deviceId: msg.deviceId, phone: ws, path, hlsUrl, startedAt: Date.now() };
+      sessions.set(sessionId, session);
+      ws.sessionId = sessionId;
+      device.sessionId = sessionId;
+      send(device, { type: 'start_push', sessionId, pushUrl, width: 1280, height: 720, bitrateKbps: 2500, fps: 20 });
+      send(ws, { type: 'watch_pending', sessionId, deviceId: msg.deviceId, hlsUrl });
+      return;
+    }
+
+    if (ws.role === 'phone' && msg.type === 'watch_stop') {
+      const session = sessions.get(ws.sessionId);
+      if (session) {
+        send(devices.get(session.deviceId), { type: 'stop_push', sessionId: session.sessionId, reason: 'phone_requested' });
+        sessions.delete(session.sessionId);
+      }
+      ws.sessionId = undefined;
+      send(ws, { type: 'watch_stopped' });
+      return;
+    }
+
+    if (ws.role === 'device' && msg.type === 'push_started') {
+      const session = sessions.get(msg.sessionId);
+      if (session && session.deviceId === ws.deviceId) send(session.phone, { type: 'watch_ready', sessionId: msg.sessionId, hlsUrl: session.hlsUrl });
+      return;
+    }
+
+    if (ws.role === 'device' && msg.type === 'push_stopped') {
+      const session = sessions.get(msg.sessionId);
+      if (session && session.deviceId === ws.deviceId) {
+        send(session.phone, { type: 'watch_stopped', sessionId: msg.sessionId, reason: msg.reason ?? 'device_stopped' });
+        sessions.delete(msg.sessionId);
+      }
+      return;
+    }
+
+    if (ws.role === 'device' && msg.type === 'pong') { send(ws, { type: 'pong_ack' }); return; }
+    send(ws, { type: 'error', code: 'unsupported_message' });
+  });
+
+  ws.on('close', () => {
+    if (ws.role === 'device' && devices.get(ws.deviceId) === ws) {
+      devices.delete(ws.deviceId);
+      if (ws.sessionId) {
+        const session = sessions.get(ws.sessionId);
+        if (session) send(session.phone, { type: 'watch_error', code: 'device_disconnected' });
+        sessions.delete(ws.sessionId);
+      }
+    }
+    if (ws.role === 'phone') {
+      phones.delete(ws.phoneId);
+      const session = sessions.get(ws.sessionId);
+      if (session) {
+        send(devices.get(session.deviceId), { type: 'stop_push', sessionId: session.sessionId, reason: 'phone_disconnected' });
+        sessions.delete(session.sessionId);
+      }
+    }
+  });
+});
+
+const heartbeat = setInterval(() => {
+  for (const ws of wss.clients) {
+    if (!ws.isAlive) { ws.terminate(); continue; }
+    ws.isAlive = false;
+    ws.ping();
+  }
+}, 25_000);
+server.listen(PORT, '0.0.0.0', () => console.log(`XJCam signaling listening on :${PORT}`));
+process.on('SIGTERM', () => { clearInterval(heartbeat); server.close(); wss.close(); });

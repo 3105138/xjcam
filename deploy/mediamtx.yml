@@ -1,0 +1,12 @@
+# MediaMTX receives the car app's RTMP publisher and exposes HLS for phones.
+# Put this behind TLS/reverse proxy before exposing it to the public internet.
+logLevel: info
+rtmp: yes
+rtmpAddress: :1935
+hls: yes
+hlsAddress: :8888
+hlsVariant: lowLatency
+hlsSegmentDuration: 1s
+hlsPartDuration: 200ms
+paths:
+  all_others: {}

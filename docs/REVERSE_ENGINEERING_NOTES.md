@@ -1,0 +1,36 @@
+# LingShi V3.0.38 observations used for clean-room planning
+
+Source APK: `灵视-V3.0.38（360视角）.apk`
+
+SHA-256: `afaff6b2222ba8d2ba678cac3ac729c5e7e86507906b28141ac5968edc5f08a4`
+
+These notes summarize observations from static APK analysis in the conversation. They are not a substitute for runtime traces or source code.
+
+## Recording path (observed / inferred from DEX symbols and method references)
+
+- Camera2 APIs are referenced: camera ID enumeration, characteristics, `openCamera`, capture request/session creation, and repeating requests.
+- Per-camera worker threads and `SurfaceTexture`/`Surface`/OpenGL objects are present.
+- Recorder-related symbols observed include `RecorderGl`, `LoopRecorder`, and an `atlas-encoder` output target.
+- A MediaCodec H.264 encoder uses a Surface input; MP4 output is written with MediaMuxer.
+- The primary LoopRecorder path was observed creating a `_panoramic.mp4` file and adding one video track.
+- Temporary `.part` files and recording-segment/database/storage-management symbols are present.
+
+## Remote path (observed / inferred from DEX symbols and strings)
+
+- A WebSocket endpoint path `/evcam/ws` is present in the APK.
+- Control message names include `start_push` and `stop_push`.
+- A `LivePushRequest`-like data object contains session, push URL, dimensions, bitrate, FPS, and recording identifier fields.
+- RTMP/RTMPS URL validation and RTMP sender symbols are present.
+- H.264 SPS/PPS handling is present in the sender path.
+- Static code includes a branch/log indicating recording is paused during remote viewing; exact timing and restoration behavior require runtime confirmation.
+
+## Unknowns that must be tested on the vehicle
+
+- Which physical camera IDs are visible to a newly signed package.
+- Whether simultaneous camera opens are allowed for that package.
+- Exact Atlas geometry, ordering, crop/rotation/mirror transforms, dimensions, and frame-rate policy.
+- Whether the remote stream uses the same encoded frames as local recording or a separately configured encoder.
+- Exact pause/resume state transitions and recovery behavior.
+- Vendor/system permissions and signature requirements.
+
+Do not treat inferred method/class names as a complete API contract. Do not reuse the original app's server credentials, signing secrets, or private authentication scheme.
