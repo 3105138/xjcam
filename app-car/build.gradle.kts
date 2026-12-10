@@ -11,8 +11,8 @@ android {
         applicationId = "com.xjcam.car"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0-diagnostic"
+        versionCode = 2
+        versionName = "0.2.0-camera-pipeline"
     }
 
     compileOptions {
@@ -20,4 +20,9 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+}
+
+dependencies {
+    implementation("com.github.pedroSG94.RootEncoder:library:2.8.2")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }
