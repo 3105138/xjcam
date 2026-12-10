@@ -43,7 +43,7 @@ object CameraInventory {
         return result
     }
 
-    private fun sizesToJson(sizes: Array<Size>) = JSONArray().apply {
+    private fun sizesToJson(sizes: Array<out Size>) = JSONArray().apply {
         sizes.sortedByDescending { it.width.toLong() * it.height }.forEach {
             put(JSONObject().put("width", it.width).put("height", it.height))
         }
