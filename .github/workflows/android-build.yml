@@ -34,6 +34,9 @@ jobs:
       - name: Install Android SDK platform
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
 
+      - name: Check signaling server JavaScript
+        run: node --check server/src/index.mjs
+
       - name: Build car and phone debug APKs
         run: gradle :app-car:assembleDebug :app-phone:assembleDebug
 
