@@ -1,46 +1,86 @@
 # XingJianCam (XJCam)
 
-Independent Android car-camera recorder and remote live-view project for the 2025 Geely Galaxy Xingjian 7 Exploration+.
+Independent car-camera recorder and remote live-view app for the 2025 Geely Galaxy Xingjian 7 Exploration+.
 
-**Current milestone: 0.1.0 — diagnostic and infrastructure prototype.** This is not yet a feature-complete replacement for LingShi V3.0.38.
+## Product scope
 
-## Scope
+Only two capabilities are in scope:
 
-- Local recording: target is LingShi's single synthesized MP4 output model.
-- Remote live viewing: own WebSocket signaling and own RTMP/HLS media server.
-- No 360-view UI, bird's-eye view, membership, payments, or usage quotas.
-- Camera acquisition is being independently implemented against the actual vehicle's Camera2/vendor interfaces; EVCam acquisition code is not used.
+1. Four Camera2 inputs composed into **one synthesized video stream and one MP4 recording file per segment**, matching the broad output model observed in LingShi. This is not four separate MP4 files.
+2. Remote live viewing through an owner-controlled WebSocket signaling server and RTMP media server.
 
-## Modules
+No 360-view UI, bird's-eye view, membership, payments, paid time quotas, cloud archive, or unrelated vehicle features.
 
-- `app-car/`: car-side Android app. Current screen enumerates the Camera2 devices exposed to this package and exports a diagnostic JSON report.
-- `app-phone/`: phone-side Android app. Current screen plays an explicitly supplied HLS URL.
-- `server/`: Node.js WebSocket signaling prototype.
-- `deploy/mediamtx.yml`: RTMP ingest and HLS playback server configuration.
-- `docs/`: architecture and implementation status.
+## Repository modules
 
-## Build Android apps
+- `app-car/`: car-side Android app, Camera2 inventory, four-input EGL/OpenGL compositor, H.264 recording/RTMP pipeline, foreground recording service.
+- `app-phone/`: phone-side Android app, WebSocket control client and HLS playback.
+- `server/`: owner-hosted WebSocket device/session signaling service.
+- `deploy/mediamtx.yml`: MediaMTX RTMP ingest and HLS playback configuration.
+- `docs/`: architecture, reverse-engineering observations, test plan and limitations.
 
-Requirements: JDK 17, Android SDK Platform 35, Android Gradle Plugin 8.7.3 / Gradle 8.9-compatible toolchain.
+## Build APKs
+
+The GitHub Actions workflow builds both debug APKs on pushes to `main` and manual dispatch:
+
+[Android debug builds](https://github.com/3105138/xjcam/actions/workflows/android-build.yml)
+
+Local requirements: JDK 17, Android SDK Platform 35, Gradle 8.9.
 
 ```bash
-gradle :app-car:assembleDebug
-gradle :app-phone:assembleDebug
+gradle :app-car:assembleDebug :app-phone:assembleDebug
 ```
 
-The repository does not include a Gradle wrapper yet. Use a locally installed Gradle compatible with AGP 8.7.3, or add the wrapper from a trusted Gradle installation.
+The APK artifacts are attached to a successful workflow run under `xjcam-debug-apks`.
 
-## Run the server locally
+## Start the self-hosted server (LAN test only)
 
 ```bash
 cp .env.example .env
-# Replace both tokens with random values of at least 24 characters.
+```
+
+Set independent random values for:
+
+- `XJCAM_DEVICE_TOKEN`
+- `XJCAM_PHONE_TOKEN`
+
+Set `RTMP_PUBLIC_BASE` and `HLS_PUBLIC_BASE` to an IP/DNS name that both the car and phone can reach.
+
+```bash
 docker compose up -d
 curl http://127.0.0.1:8080/health
 ```
 
-For remote access, configure DNS, firewall, TLS, and a reverse proxy. `RTMP_PUBLIC_BASE` and `HLS_PUBLIC_BASE` must be addresses reachable from the car and phone. The example uses plain HTTP/RTMP for LAN development only; do not expose it directly to the public internet.
+The sample deployment exposes unencrypted RTMP/HLS and WebSocket for controlled LAN testing only. Before exposing it to the internet, add TLS/reverse proxy, firewall restrictions, per-device credentials, and MediaMTX publish/read authentication. Never reuse the example token strings.
+
+## First car test
+
+1. Install the car APK.
+2. Grant Camera permission.
+3. Tap **扫描并读取 Camera2 ID**.
+4. Verify that the list contains the four physical camera inputs and map them correctly. The app pre-fills the first four IDs only as a convenience; it does not know the vehicle's front/rear/left/right mapping.
+5. Start with the four confirmed IDs. The app writes one 2x2 synthesized MP4 segment at a time under the app's Movies/XJCam directory.
+6. To enable remote viewing, configure the self-hosted WebSocket URL, device ID, and device token before starting.
+
+The initial compositor uses a generic 2x2 layout. It is not claimed to match the private original Atlas geometry exactly until the vehicle's original recording output has been compared.
+
+## First phone test
+
+1. Install the phone APK.
+2. Enter the same public WebSocket endpoint, the phone token, and the car's device ID.
+3. Connect to the server and tap **远程查看**.
+4. The server asks the car to publish RTMP; after the car confirms, the phone opens the corresponding HLS stream.
+5. Tap **停止远程查看** to end the session.
 
 ## Current limitations
 
-The car app does not yet open or record from cameras. It first determines which physical camera devices the new package can see. The original app may rely on vehicle-specific privileges unavailable to a normal package. See [implementation status](docs/IMPLEMENTATION_STATUS.md) before treating this as a functional recorder.
+This is an early independent implementation, not yet a verified replacement for LingShi V3.0.38.
+
+- The Camera2 IDs exposed to a new package may differ from those available to LingShi. Vendor signature permissions or a vehicle service may be required.
+- The four-camera compositor, single MP4 output and remote RTMP path are now implemented in source, but need to be tested on the actual head unit.
+- The initial 2x2 tile order, resolution (1280x720), frame rate (25 FPS), bit rate (2.5 Mbps) and five-minute segment interval are provisional defaults.
+- Remote viewing pauses the local recording controller to match the observed original behavior; this needs real-device validation.
+- The phone uses HLS playback from MediaMTX. Latency depends on network and server configuration.
+- No debug build or successful runtime test should be interpreted as proof that the head unit grants four-camera access.
+
+The original APK's decompiled code is not copied into this repository. The app is independently implemented using public Android APIs and third-party libraries with their respective licenses.
