@@ -1,26 +1,31 @@
 # XJCam architecture
 
-## Required product scope
+## Scope
 
-Only the two user-requested capabilities are in scope:
+Only local recording and remote live viewing are in scope. The required local output is one synthesized MP4 file per recording segment, not one MP4 per camera. No 360-view UI or membership/payment service is included.
 
-1. Local recording with the same overall output model as LingShi: one synthesized MP4 output, not four separate MP4s.
-2. Remote live viewing through infrastructure controlled by the owner.
+## Car video path
 
-360-view UI, bird's-eye visualization, membership, payments, paid time quotas, cloud archive, and unrelated vehicle features are out of scope.
+Four Camera2 IDs -> four OES textures / SurfaceTextures -> custom EGL/OpenGL compositor -> one output SurfaceTexture -> RootEncoder encoder Surface -> H.264 MediaCodec.
 
-## Target media path
+RootEncoder is used as an Apache-2.0 licensed streaming/recording component. Its StreamBase API supports custom VideoSource implementations and recording while streaming. XJCam provides its own multi-camera source implementation; the library is not used to access the car cameras directly.
 
-Vehicle camera devices -> Camera2 input surfaces -> SurfaceTexture/OES textures -> EGL/OpenGL composition -> encoder input surface -> H.264 MediaCodec -> (a) MP4 muxer and (b) RTMP publisher.
+The initial compositor is a generic 2x2 matrix. Exact camera mapping, rotation, crop and color settings require comparison against a recording made by the original app on the same vehicle.
 
-The exact composition layout must be established from the original app's runtime output and the vehicle. Do not assume a generic 2x2 grid is equivalent to the original Atlas output.
+## Local MP4 path
+
+The same composed video source is passed to RootEncoder's RTMP Stream. The record controller writes one video-only MP4. Files are created in the app's private Movies/XJCam folder, named `yyyyMMdd_HHmmss_panoramic.mp4`, and rotated every five minutes.
 
 ## Remote path
 
-Car app maintains an authenticated WebSocket control connection. The server creates a session and sends `start_push` with an RTMP URL and encoding constraints. The car app publishes H.264 to MediaMTX. The phone receives a playback URL and plays the HLS stream. The phone sends `watch_stop`; the server forwards `stop_push` to the car app.
+Car app maintains an authenticated WebSocket control connection to the owner's server. The server sends `start_push` with a session ID and RTMP URL. The car publishes H.264 to MediaMTX. The phone receives `watch_ready` with an HLS URL and plays the stream with Android Media3. The phone sends `watch_stop`; server forwards `stop_push` to the car.
 
-The first server implementation uses separate shared device and phone tokens for development. Replace these with per-device enrollment and TLS before real deployment.
+The XJCam signaling protocol is a new protocol, not wire-compatible with the original private server. Do not copy original server keys, device signatures or membership tokens.
 
-## Recording / remote interaction
+## Remote / local interaction
 
-The reverse-engineered APK contains a branch that pauses recording during remote viewing. For behavior parity this is the current default to investigate, not an irrevocable product requirement. Confirm the exact pause/resume timing on the car before implementing it.
+Static analysis of the source APK showed a branch that pauses local recording during remote viewing. XJCam currently pauses its MP4 record controller while RTMP streaming and resumes it when the session stops. This matches the observed behavior but the exact original transition timing still needs on-car validation.
+
+## Security
+
+The included docker compose defaults are for LAN testing only. Production use requires TLS (WSS/RTMPS/HTTPS), firewalling, per-device credentials, MediaMTX authentication and rate limits. The sample shared tokens are not safe to publish or reuse.
