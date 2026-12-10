@@ -168,7 +168,7 @@ class CameraWallVideoSource(
                         builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it)
                     }
                     builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-                    camera.createCaptureSession(listOf(entry.surface), object : CameraCaptureSession.StateCallback() {
+                    camera.createCaptureSession(listOf(entry.surface!!), object : CameraCaptureSession.StateCallback() {
                         override fun onConfigured(session: CameraCaptureSession) {
                             if (!running.get()) {
                                 session.close()
