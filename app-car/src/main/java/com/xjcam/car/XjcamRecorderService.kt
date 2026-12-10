@@ -1,0 +1,368 @@
+package com.xjcam.car
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Environment
+import org.json.JSONObject
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import com.pedro.common.ConnectChecker
+import com.pedro.encoder.input.sources.audio.NoAudioSource
+import com.pedro.library.base.recording.RecordController
+import com.pedro.library.rtmp.RtmpStream
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+/**
+ * Owns the car-side recording and remote-publish lifecycle.
+ * Start this service from the visible Activity after Camera permission has been granted.
+ */
+class XjcamRecorderService : Service() {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val httpClient = OkHttpClient.Builder()
+        .pingInterval(25, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .build()
+
+    private var stream: RtmpStream? = null
+    private var socket: WebSocket? = null
+    private var deviceId: String = ""
+    private var pendingSessionId: String? = null
+    private var activeSessionId: String? = null
+    private var localRecordingPausedForRemote = false
+    private var statusText = "准备中"
+    private var segmentFile: File? = null
+
+    private val rotateTask = object : Runnable {
+        override fun run() {
+            val current = stream
+            if (current != null && current.isRecording && !localRecordingPausedForRemote && activeSessionId == null) {
+                runCatching { current.stopRecord() }
+                    .onSuccess { startNextSegment() }
+                    .onFailure { updateStatus("录像分段失败：${it.message}") }
+            }
+            mainHandler.postDelayed(this, SEGMENT_LENGTH_MS)
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_START -> startPipeline(intent)
+            ACTION_STOP -> stopEverything()
+            else -> if (stream == null) stopSelf()
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun startPipeline(intent: Intent) {
+        if (stream != null) return
+        startForegroundCompat()
+        deviceId = intent.getStringExtra(EXTRA_DEVICE_ID).orEmpty()
+        val ids = intent.getStringExtra(EXTRA_CAMERA_IDS).orEmpty()
+            .split(",").map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(4)
+
+        if (ids.size != 4) {
+            updateStatus("必须填写四个 Camera2 ID（用逗号分隔）")
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return
+        }
+
+        val videoSource = CameraWallVideoSource(this, ids) { message ->
+            updateStatus(message)
+        }
+        val checker = object : ConnectChecker {
+            override fun onConnectionStarted(url: String) {
+                updateStatus("正在连接远程视频服务器")
+            }
+
+            override fun onConnectionSuccess() {
+                val session = pendingSessionId ?: return
+                activeSessionId = session
+                pendingSessionId = null
+                sendSocket(JSONObject().put("type", "push_started").put("sessionId", session))
+                updateStatus("远程推流已连接")
+            }
+
+            override fun onConnectionFailed(reason: String) {
+                val session = pendingSessionId ?: activeSessionId
+                pendingSessionId = null
+                activeSessionId = null
+                resumeLocalRecording()
+                if (session != null) {
+                    sendSocket(JSONObject().put("type", "push_stopped")
+                        .put("sessionId", session).put("reason", reason.take(160)))
+                }
+                updateStatus("远程推流失败：$reason")
+            }
+
+            override fun onDisconnect() {
+                val session = activeSessionId ?: pendingSessionId
+                activeSessionId = null
+                pendingSessionId = null
+                resumeLocalRecording()
+                if (session != null) {
+                    sendSocket(JSONObject().put("type", "push_stopped")
+                        .put("sessionId", session).put("reason", "rtmp_disconnected"))
+                }
+                updateStatus("远程视频已断开")
+            }
+
+            override fun onAuthError() {
+                updateStatus("RTMP 服务器认证失败")
+            }
+
+            override fun onAuthSuccess() {
+                updateStatus("RTMP 服务器认证成功")
+            }
+
+            override fun onNewBitrate(bitrate: Long) {
+                updateStatus("视频上行：${bitrate / 1000} kbps")
+            }
+        }
+
+        try {
+            val newStream = RtmpStream(this, checker, videoSource, NoAudioSource())
+            val videoReady = newStream.prepareVideo(
+                VIDEO_WIDTH, VIDEO_HEIGHT, VIDEO_BITRATE, VIDEO_FPS, 1
+            )
+            val audioReady = newStream.prepareAudio(44_100, true, 64_000)
+            if (!videoReady || !audioReady) {
+                updateStatus("硬件编码器初始化失败：video=$videoReady audio=$audioReady")
+                newStream.release()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return
+            }
+            stream = newStream
+            startNextSegment()
+            mainHandler.postDelayed(rotateTask, SEGMENT_LENGTH_MS)
+
+            val wsUrl = intent.getStringExtra(EXTRA_WS_URL).orEmpty().trim()
+            val token = intent.getStringExtra(EXTRA_DEVICE_TOKEN).orEmpty()
+            if (wsUrl.isNotBlank() && token.isNotBlank()) connectControlSocket(wsUrl, token)
+            updateStatus("四路录像管线已启动")
+        } catch (e: Exception) {
+            updateStatus("启动录像失败：${e.javaClass.simpleName}: ${e.message}")
+            stream?.release()
+            stream = null
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+    }
+
+    private fun startNextSegment() {
+        val current = stream ?: return
+        val directory = File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "XJCam")
+        if (!directory.exists() && !directory.mkdirs()) {
+            updateStatus("无法创建录像目录：${directory.absolutePath}")
+            return
+        }
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val file = File(directory, "${stamp}_panoramic.mp4")
+        segmentFile = file
+        try {
+            current.startRecord(file.absolutePath, RecordController.RecordTracks.VIDEO) { status ->
+                when (status) {
+                    RecordController.Status.STARTED,
+                    RecordController.Status.RECORDING,
+                    RecordController.Status.RESUMED -> updateStatus("正在录像：${file.name}")
+                    RecordController.Status.PAUSED -> updateStatus("录像已暂停")
+                    RecordController.Status.STOPPED -> updateStatus("录像已保存：${file.name}")
+                }
+            }
+        } catch (e: Exception) {
+            updateStatus("创建录像失败：${e.message}")
+        }
+    }
+
+    private fun connectControlSocket(url: String, token: String) {
+        if (!(url.startsWith("wss://") || url.startsWith("ws://"))) {
+            updateStatus("信令地址必须以 ws:// 或 wss:// 开头")
+            return
+        }
+        val request = runCatching { Request.Builder().url(url).build() }.getOrElse {
+            updateStatus("信令地址无效：${it.message}")
+            return
+        }
+        socket = httpClient.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                sendSocket(JSONObject()
+                    .put("type", "hello")
+                    .put("role", "device")
+                    .put("deviceId", deviceId)
+                    .put("token", token))
+                updateStatus("已连接自建信令服务器，正在认证")
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val message = runCatching { JSONObject(text) }.getOrNull() ?: return
+                when (message.optString("type")) {
+                    "welcome" -> updateStatus("设备已上线，等待手机远程查看")
+                    "start_push" -> handleStartPush(message)
+                    "stop_push" -> handleStopPush(message)
+                    "error" -> updateStatus("服务器错误：${message.optString("code")}")
+                }
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                updateStatus("信令连接失败：${t.message}")
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                updateStatus("信令连接已关闭：$reason")
+            }
+        })
+    }
+
+    private fun handleStartPush(message: JSONObject) {
+        val session = message.optString("sessionId")
+        val url = message.optString("pushUrl")
+        if (session.isBlank() || !(url.startsWith("rtmp://") || url.startsWith("rtmps://"))) {
+            updateStatus("服务器下发的推流会话无效")
+            return
+        }
+        val current = stream ?: return
+        if (activeSessionId == session || pendingSessionId == session) return
+        if (activeSessionId != null || pendingSessionId != null) stopCurrentRemote("replaced")
+        pendingSessionId = session
+        if (current.isRecording) {
+            current.pauseRecord()
+            localRecordingPausedForRemote = true
+        }
+        runCatching { current.startStream(url) }
+            .onFailure {
+                pendingSessionId = null
+                resumeLocalRecording()
+                sendSocket(JSONObject().put("type", "push_stopped")
+                    .put("sessionId", session).put("reason", it.message ?: "start_failed"))
+                updateStatus("启动 RTMP 推流失败：${it.message}")
+            }
+    }
+
+    private fun handleStopPush(message: JSONObject) {
+        val session = message.optString("sessionId")
+        if (session.isNotBlank() && session != activeSessionId && session != pendingSessionId) return
+        stopCurrentRemote(message.optString("reason", "server_requested"))
+    }
+
+    private fun stopCurrentRemote(reason: String) {
+        val session = activeSessionId ?: pendingSessionId
+        pendingSessionId = null
+        activeSessionId = null
+        val current = stream
+        if (current?.isStreaming == true) runCatching { current.stopStream() }
+        resumeLocalRecording()
+        if (session != null) {
+            sendSocket(JSONObject().put("type", "push_stopped")
+                .put("sessionId", session).put("reason", reason.take(160)))
+        }
+        updateStatus("远程查看已结束")
+    }
+
+    private fun resumeLocalRecording() {
+        if (localRecordingPausedForRemote) {
+            localRecordingPausedForRemote = false
+            runCatching { stream?.resumeRecord() }
+        }
+    }
+
+    private fun sendSocket(message: JSONObject) {
+        socket?.send(message.toString())
+    }
+
+    private fun updateStatus(message: String) {
+        statusText = message
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(NOTIFICATION_ID, buildNotification())
+        sendBroadcast(Intent(ACTION_STATUS).setPackage(packageName).putExtra(EXTRA_STATUS, message))
+    }
+
+    private fun startForegroundCompat() {
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, "XingJianCam 录像", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA)
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+        return builder
+            .setContentTitle("XingJianCam")
+            .setContentText(statusText)
+            .setSmallIcon(android.R.drawable.presence_video_online)
+            .setOngoing(true)
+            .build()
+    }
+
+    private fun stopEverything() {
+        mainHandler.removeCallbacks(rotateTask)
+        stopCurrentRemote("service_stopped")
+        runCatching { stream?.stopRecord() }
+        runCatching { stream?.release() }
+        stream = null
+        socket?.close(1000, "service_stopped")
+        socket = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        mainHandler.removeCallbacks(rotateTask)
+        runCatching { stream?.release() }
+        stream = null
+        socket?.close(1000, "service_destroyed")
+        socket = null
+        httpClient.dispatcher.executorService.shutdown()
+        super.onDestroy()
+    }
+
+    companion object {
+        const val ACTION_START = "com.xjcam.car.START"
+        const val ACTION_STOP = "com.xjcam.car.STOP"
+        const val ACTION_STATUS = "com.xjcam.car.STATUS"
+        const val EXTRA_STATUS = "status"
+        const val EXTRA_CAMERA_IDS = "camera_ids"
+        const val EXTRA_DEVICE_ID = "device_id"
+        const val EXTRA_WS_URL = "ws_url"
+        const val EXTRA_DEVICE_TOKEN = "device_token"
+        private const val CHANNEL_ID = "xjcam_recording"
+        private const val NOTIFICATION_ID = 3801
+        private const val SEGMENT_LENGTH_MS = 5 * 60 * 1000L
+        private const val VIDEO_WIDTH = 1280
+        private const val VIDEO_HEIGHT = 720
+        private const val VIDEO_BITRATE = 2_500_000
+        private const val VIDEO_FPS = 25
+    }
+}
