@@ -59,7 +59,14 @@ wss.on('connection', ws => {
       if (msg.role === 'device') {
         if (!safeId(msg.deviceId)) { ws.close(1008, 'invalid_device_id'); return; }
         const previous = devices.get(msg.deviceId);
-        if (previous && previous !== ws) previous.close(4001, 'replaced_by_new_connection');
+        if (previous && previous !== ws) {
+          const previousSession = sessions.get(previous.sessionId);
+          if (previousSession) {
+            send(previousSession.phone, { type: 'watch_error', code: 'device_reconnected' });
+            sessions.delete(previousSession.sessionId);
+          }
+          previous.close(4001, 'replaced_by_new_connection');
+        }
         ws.role = 'device';
         ws.deviceId = msg.deviceId;
         devices.set(msg.deviceId, ws);
@@ -76,6 +83,11 @@ wss.on('connection', ws => {
     if (!ws.role) { send(ws, { type: 'error', code: 'hello_required' }); return; }
 
     if (ws.role === 'phone' && msg.type === 'watch_start') {
+      const activeSession = sessions.get(ws.sessionId);
+      if (activeSession) {
+        send(devices.get(activeSession.deviceId), { type: 'stop_push', sessionId: activeSession.sessionId, reason: 'switch_device' });
+        sessions.delete(activeSession.sessionId);
+      }
       if (!safeId(msg.deviceId)) { send(ws, { type: 'error', code: 'invalid_device_id' }); return; }
       const device = devices.get(msg.deviceId);
       if (!device || device.readyState !== WebSocket.OPEN) {
