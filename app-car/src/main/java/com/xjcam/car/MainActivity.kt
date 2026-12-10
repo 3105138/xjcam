@@ -110,7 +110,7 @@ class MainActivity : Activity() {
         root.addView(start)
         root.addView(stop)
         root.addView(copy)
-        root.addView(scroll, LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+        root.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(root)
     }
 
@@ -166,7 +166,10 @@ class MainActivity : Activity() {
     private fun registerStatusReceiver() {
         val filter = IntentFilter(XjcamRecorderService.ACTION_STATUS)
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(statusReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        else @Suppress("DEPRECATION") registerReceiver(statusReceiver, filter)
+        else {
+            @Suppress("DEPRECATION")
+            registerReceiver(statusReceiver, filter)
+        }
     }
 
     override fun onDestroy() {
