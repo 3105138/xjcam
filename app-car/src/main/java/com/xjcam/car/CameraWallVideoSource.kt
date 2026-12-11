@@ -34,8 +34,10 @@ import kotlin.math.abs
  * One Camera2 panoramic strip containing four physical camera views.
  *
  * Runtime inspection on the target head unit found Camera ID 1 producing a 5120x800
- * strip ordered: right mirror, rear, front, left mirror. This source opens that one
- * camera and crops the four horizontal quarters into one 2x2 encoded frame.
+ * strip ordered left-to-right: right mirror, rear, front, left mirror. This source
+ * opens that one camera and crops the four horizontal quarters into the requested layout:
+ * top-left left-front (left mirror), top-right right-front (right mirror),
+ * bottom-left front, bottom-right rear.
  */
 class CameraStripVideoSource(
     private val context: android.content.Context,
@@ -311,12 +313,14 @@ class CameraStripVideoSource(
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, input.textureId)
 
-        // 0 right mirror, 1 rear, 2 front, 3 left mirror.
-        // Crop the four horizontal quarters into a single 2x2 video frame.
+        // Source strip, left-to-right: 0 right mirror, 1 rear, 2 front, 3 left mirror.
+        // Destination layout: top-left left-front, top-right right-front,
+        // bottom-left front, bottom-right rear.
         val tileWidth = width / 2
         val tileHeight = height / 2
+        val sourceQuarterForTile = intArrayOf(3, 0, 2, 1)
         for (tile in 0 until 4) {
-            setCropTexCoords(tile)
+            setCropTexCoords(sourceQuarterForTile[tile])
             val x = if (tile % 2 == 0) 0 else tileWidth
             val y = if (tile < 2) tileHeight else 0
             val w = if (tile % 2 == 1) width - tileWidth else tileWidth
