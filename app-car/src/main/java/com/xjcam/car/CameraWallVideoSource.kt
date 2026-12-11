@@ -31,13 +31,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 /**
- * Four Camera2 inputs composed into one video surface.
+ * One Camera2 panoramic strip containing four physical camera views.
  *
- * The output is one encoded video frame containing four camera tiles. The source
- * is independent of the original app's implementation and uses Android public APIs.
- * Device-specific camera IDs and camera access permissions must be verified on the car.
+ * Runtime inspection on the target head unit found Camera ID 1 producing a 5120x800
+ * strip ordered: right mirror, rear, front, left mirror. This source opens that one
+ * camera and crops the four horizontal quarters into one 2x2 encoded frame.
  */
-class CameraWallVideoSource(
+class CameraStripVideoSource(
     private val context: android.content.Context,
     cameraIds: List<String>,
     private val status: (String) -> Unit = {}
@@ -53,7 +53,7 @@ class CameraWallVideoSource(
         var frameAvailable: Boolean = false
     )
 
-    private val ids = cameraIds.distinct().take(4)
+    private val ids = cameraIds.distinct().take(1)
     private val running = AtomicBoolean(false)
     private var thread: HandlerThread? = null
     private var handler: Handler? = null
@@ -87,7 +87,7 @@ class CameraWallVideoSource(
     }
 
     override fun create(width: Int, height: Int, fps: Int, rotation: Int): Boolean {
-        return ids.size == 4 && width >= 320 && height >= 180 && fps > 0
+        return ids.size == 1 && width >= 320 && height >= 180 && fps > 0
     }
 
     @SuppressLint("MissingPermission")
@@ -104,7 +104,7 @@ class CameraWallVideoSource(
                 initProgram()
                 createCameraInputs()
                 ids.forEachIndexed { index, id -> openCamera(index, id) }
-                status("正在打开四路摄像头：${ids.joinToString()}")
+                status("正在打开四路合成视频源：Camera ID ${ids.first()}")
                 workerHandler.post(renderTask)
             } catch (e: Exception) {
                 status("初始化失败：${e.javaClass.simpleName}: ${e.message}")
@@ -130,7 +130,8 @@ class CameraWallVideoSource(
                 ?.getOutputSizes(SurfaceTexture::class.java)
                 .orEmpty()
             if (sizes.isEmpty()) throw IllegalStateException("摄像头 $id 不支持 SurfaceTexture 输出")
-            val chosen = chooseSize(sizes, width, height)
+            val chosen = sizes.maxByOrNull { it.width.toLong() * it.height }
+                ?: throw IllegalStateException("摄像头 $id 没有可用的 SurfaceTexture 输出尺寸")
             val inputTexture = SurfaceTexture(textureId).apply {
                 setDefaultBufferSize(chosen.width, chosen.height)
                 setOnFrameAvailableListener({ input ->
@@ -281,7 +282,19 @@ class CameraWallVideoSource(
 
     private fun renderFrame() {
         if (eglDisplay == EGL14.EGL_NO_DISPLAY || eglSurface == EGL14.EGL_NO_SURFACE) return
+        val input = inputs.firstOrNull() ?: return
+        val texture = input.texture ?: return
+
         EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
+        if (input.frameAvailable) {
+            try {
+                texture.updateTexImage()
+                input.frameAvailable = false
+            } catch (_: Exception) {
+                return
+            }
+        }
+
         GLES20.glViewport(0, 0, width, height)
         GLES20.glClearColor(0f, 0f, 0f, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
@@ -290,38 +303,41 @@ class CameraWallVideoSource(
         GLES20.glEnableVertexAttribArray(texCoordLocation)
         vertices.position(0)
         GLES20.glVertexAttribPointer(positionLocation, 2, GLES20.GL_FLOAT, false, 0, vertices)
-        texCoords.position(0)
-        GLES20.glVertexAttribPointer(texCoordLocation, 2, GLES20.GL_FLOAT, false, 0, texCoords)
         GLES20.glUniform1i(samplerLocation, 0)
 
+        val textureMatrix = FloatArray(16)
+        texture.getTransformMatrix(textureMatrix)
+        GLES20.glUniformMatrix4fv(matrixLocation, 1, false, textureMatrix, 0)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, input.textureId)
+
+        // 0 right mirror, 1 rear, 2 front, 3 left mirror.
+        // Crop the four horizontal quarters into a single 2x2 video frame.
         val tileWidth = width / 2
         val tileHeight = height / 2
-        inputs.forEachIndexed { index, input ->
-            val texture = input.texture ?: return@forEachIndexed
-            if (input.frameAvailable) {
-                try {
-                    texture.updateTexImage()
-                    input.frameAvailable = false
-                } catch (_: Exception) {
-                    return@forEachIndexed
-                }
-            }
-            val matrix = FloatArray(16)
-            texture.getTransformMatrix(matrix)
-            GLES20.glUniformMatrix4fv(matrixLocation, 1, false, matrix, 0)
-            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, input.textureId)
-            val x = if (index % 2 == 0) 0 else tileWidth
-            val y = if (index < 2) tileHeight else 0
-            val w = if (index == 3) width - tileWidth else tileWidth
-            val h = if (index >= 2 && height % 2 != 0) height - tileHeight else tileHeight
+        for (tile in 0 until 4) {
+            setCropTexCoords(tile)
+            val x = if (tile % 2 == 0) 0 else tileWidth
+            val y = if (tile < 2) tileHeight else 0
+            val w = if (tile % 2 == 1) width - tileWidth else tileWidth
+            val h = if (tile >= 2 && height % 2 != 0) height - tileHeight else tileHeight
             GLES20.glViewport(x, y, w, h)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         }
+
         GLES20.glDisableVertexAttribArray(positionLocation)
         GLES20.glDisableVertexAttribArray(texCoordLocation)
         EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, System.nanoTime())
         EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+    }
+
+    private fun setCropTexCoords(tile: Int) {
+        val left = tile / 4f
+        val right = (tile + 1) / 4f
+        texCoords.clear()
+        texCoords.put(floatArrayOf(left, 1f, right, 1f, left, 0f, right, 0f))
+        texCoords.position(0)
+        GLES20.glVertexAttribPointer(texCoordLocation, 2, GLES20.GL_FLOAT, false, 0, texCoords)
     }
 
     private fun compileShader(type: Int, source: String): Int {

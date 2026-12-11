@@ -6,7 +6,7 @@ Independent car-camera recorder and remote live-view app for the 2025 Geely Gala
 
 Only two capabilities are in scope:
 
-1. Four Camera2 inputs composed into **one synthesized video stream and one MP4 recording file per segment**, matching the broad output model observed in LingShi. This is not four separate MP4 files.
+1. The target head unit exposes a verified Camera2 ID 1 panoramic strip containing four views (right mirror, rear, front, left mirror). XJCam opens this single source, crops the four horizontal views into one 2x2 video frame, and records **one synthesized MP4 file per segment**. This is not four separate MP4 files.
 2. Remote live viewing through an owner-controlled WebSocket signaling server and RTMP media server.
 
 No 360-view UI, bird's-eye view, membership, payments, paid time quotas, cloud archive, or unrelated vehicle features.
@@ -58,8 +58,8 @@ The sample deployment exposes unencrypted RTMP/HLS and WebSocket for controlled 
 1. Install the car APK.
 2. Grant Camera permission.
 3. Tap **扫描并读取 Camera2 ID**.
-4. Verify that the list contains the four physical camera inputs and map them correctly. The app pre-fills the first four IDs only as a convenience; it does not know the vehicle's front/rear/left/right mapping.
-5. Start with the four confirmed IDs. The app writes one 2x2 synthesized MP4 segment at a time under the app's Movies/XJCam directory.
+4. The tested vehicle reports Camera ID 1 as a 5120x800 strip containing four views ordered right mirror, rear, front, left mirror. Camera ID 0 was enumerated but failed to preview in the user test.
+5. Use Camera ID 1. XJCam crops the four horizontal regions into one 2x2 synthesized MP4 segment at a time under the app's Movies/XJCam directory.
 6. To enable remote viewing, configure the self-hosted WebSocket URL, device ID, and device token before starting.
 
 The initial compositor uses a generic 2x2 layout. It is not claimed to match the private original Atlas geometry exactly until the vehicle's original recording output has been compared.
@@ -76,8 +76,8 @@ The initial compositor uses a generic 2x2 layout. It is not claimed to match the
 
 This is an early independent implementation, not yet a verified replacement for LingShi V3.0.38.
 
-- The Camera2 IDs exposed to a new package may differ from those available to LingShi. Vendor signature permissions or a vehicle service may be required.
-- The four-camera compositor, single MP4 output and remote RTMP path are now implemented in source, but need to be tested on the actual head unit.
+- The target head unit exposes two Camera2 IDs to XJCam; ID 1 was observed to provide four camera views in one panoramic stream. ID 0 was enumerated but its preview failed. The reason for ID 0 failure remains unknown.
+- The single-source four-view crop compositor, single MP4 output and remote RTMP path are implemented in source, but the new recorder path still needs on-device validation.
 - The initial 2x2 tile order, resolution (1280x720), frame rate (25 FPS), bit rate (2.5 Mbps) and five-minute segment interval are provisional defaults.
 - Remote viewing pauses the local recording controller to match the observed original behavior; this needs real-device validation.
 - The phone uses HLS playback from MediaMTX. Latency depends on network and server configuration.

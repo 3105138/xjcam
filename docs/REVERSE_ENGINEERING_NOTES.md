@@ -34,3 +34,11 @@ These notes summarize observations from static APK analysis in the conversation.
 - Vendor/system permissions and signature requirements.
 
 Do not treat inferred method/class names as a complete API contract. Do not reuse the original app's server credentials, signing secrets, or private authentication scheme.
+
+
+## Target head-unit runtime finding (reported by user)
+
+- XJCam's Camera2 inventory returned IDs 0 and 1.
+- Camera ID 1 preview successfully displayed four views in one horizontal 5120x800 strip, ordered left-to-right: right mirror, rear, front, left mirror.
+- Camera ID 0 preview displayed no usable image and reported preview failure. The exact Camera2 failure code/reason is not yet known.
+- The current capture architecture is therefore being changed to open Camera ID 1 once and split its four horizontal regions, rather than trying to open four separate Camera2 IDs.

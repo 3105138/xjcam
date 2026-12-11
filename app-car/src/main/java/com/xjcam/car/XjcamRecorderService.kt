@@ -79,14 +79,14 @@ class XjcamRecorderService : Service() {
         val ids = intent.getStringExtra(EXTRA_CAMERA_IDS).orEmpty()
             .split(",").map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(4)
 
-        if (ids.size != 4) {
-            updateStatus("必须填写四个 Camera2 ID（用逗号分隔）")
+        if (ids.size != 1) {
+            updateStatus("必须填写一个合成视频源 Camera2 ID；当前已确认 ID 1")
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return
         }
 
-        val videoSource = CameraWallVideoSource(this, ids) { message ->
+        val videoSource = CameraStripVideoSource(this, ids) { message ->
             updateStatus(message)
         }
         val checker = object : ConnectChecker {
@@ -159,7 +159,7 @@ class XjcamRecorderService : Service() {
             val wsUrl = intent.getStringExtra(EXTRA_WS_URL).orEmpty().trim()
             val token = intent.getStringExtra(EXTRA_DEVICE_TOKEN).orEmpty()
             if (wsUrl.isNotBlank() && token.isNotBlank()) connectControlSocket(wsUrl, token)
-            updateStatus("四路录像管线已启动")
+            updateStatus("四画面合成录像管线已启动")
         } catch (e: Exception) {
             updateStatus("启动录像失败：${e.javaClass.simpleName}: ${e.message}")
             stream?.release()

@@ -124,7 +124,7 @@ class MainActivity : Activity() {
             setOnClickListener { stopPreview() }
         })
 
-        cameraIdsInput = field("四路 Camera ID，例如 0,1,2,3")
+        cameraIdsInput = field("四路合成视频源 Camera ID（已确认：1）").apply { setText("1") }
         deviceIdInput = field("设备 ID，例如 xingjian7-001").apply { setText("xingjian7-001") }
         wsUrlInput = field("自建信令 WebSocket 地址，例如 wss://your-host/ws")
         tokenInput = field("车机设备 Token（与服务器 .env 相同）")
@@ -352,8 +352,9 @@ class MainActivity : Activity() {
                 lastReport = report
                 val ids = report.getJSONArray("cameras")
                 val firstFour = (0 until minOf(ids.length(), 4)).map { ids.getJSONObject(it).getString("cameraId") }
-                if (firstFour.size == 4 && cameraIdsInput.text.isNullOrBlank()) {
-                    cameraIdsInput.setText(firstFour.joinToString(","))
+                if (cameraIdsInput.text.isNullOrBlank()) {
+                    val available = (0 until ids.length()).map { ids.getJSONObject(it).getString("cameraId") }
+                    cameraIdsInput.setText(if ("1" in available) "1" else available.firstOrNull().orEmpty())
                 }
                 reportView.text = report.toString(2)
                 renderPreviewButtons(report)
@@ -372,8 +373,8 @@ class MainActivity : Activity() {
             return
         }
         val ids = cameraIdsInput.text.toString().split(",").map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        if (ids.size != 4) {
-            statusView.text = "当前只发现或填写了 " + ids.size + " 个不同的 Camera ID；四路录像需要先确认四路输入，暂不启动"
+        if (ids.size != 1) {
+            statusView.text = "请输入一个可用的合成视频源 Camera ID；当前车机已确认使用 ID 1"
             return
         }
         stopPreview(updateStatus = false)
