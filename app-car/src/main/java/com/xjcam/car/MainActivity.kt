@@ -23,6 +23,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.view.Surface
 import android.view.TextureView
+import android.widget.FrameLayout
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
@@ -43,7 +44,8 @@ class MainActivity : Activity() {
     private lateinit var deviceIdInput: EditText
     private lateinit var wsUrlInput: EditText
     private lateinit var tokenInput: EditText
-    private lateinit var previewView: TextureView
+    private var previewView: TextureView? = null
+    private lateinit var previewContainer: FrameLayout
     private lateinit var previewButtons: LinearLayout
     private var lastReport: JSONObject? = null
 
@@ -94,27 +96,22 @@ class MainActivity : Activity() {
             textSize = 16f
             setPadding(0, 8, 0, 6)
         })
-        previewView = TextureView(this).apply {
+        // Keep the startup screen lightweight. TextureView is created only
+        // after the user explicitly chooses a camera preview button.
+        previewContainer = FrameLayout(this).apply {
             setBackgroundColor(android.graphics.Color.BLACK)
-            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
-                    pendingPreviewCameraId?.let { openPreviewCamera(it) }
-                }
-
-                override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
-                    updatePreviewTransform()
-                }
-
-                override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
-                    stopPreview()
-                    return true
-                }
-
-                override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
-            }
+            addView(TextView(this@MainActivity).apply {
+                text = "预览区域（选择下方摄像头按钮后显示）"
+                setTextColor(android.graphics.Color.WHITE)
+                textSize = 13f
+                gravity = android.view.Gravity.CENTER
+            }, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            ))
         }
         root.addView(
-            previewView,
+            previewContainer,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(210))
         )
 
@@ -197,6 +194,7 @@ class MainActivity : Activity() {
     }
 
     private fun openPreview(cameraId: String) {
+        ensurePreviewView()
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             pendingPreviewCameraId = cameraId
             requestPermissions(arrayOf(Manifest.permission.CAMERA), REQUEST_CAMERA)
@@ -205,12 +203,41 @@ class MainActivity : Activity() {
         stopPreview(updateStatus = false)
         pendingPreviewCameraId = cameraId
         statusView.text = "正在打开 Camera ID " + cameraId + " …"
-        if (previewView.isAvailable) openPreviewCamera(cameraId)
+        if (previewView?.isAvailable == true) openPreviewCamera(cameraId)
+    }
+
+    private fun ensurePreviewView() {
+        if (previewView != null) return
+        val view = TextureView(this).apply {
+            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+                    pendingPreviewCameraId?.let { openPreviewCamera(it) }
+                }
+
+                override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+                    updatePreviewTransform()
+                }
+
+                override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                    stopPreview()
+                    return true
+                }
+
+                override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+            }
+        }
+        previewView = view
+        previewContainer.removeAllViews()
+        previewContainer.addView(view, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
     }
 
     @SuppressLint("MissingPermission")
     private fun openPreviewCamera(cameraId: String) {
-        if (pendingPreviewCameraId != cameraId || !previewView.isAvailable) return
+        val preview = previewView ?: return
+        if (pendingPreviewCameraId != cameraId || !preview.isAvailable) return
         val manager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
         try {
             manager.openCamera(cameraId, object : CameraDevice.StateCallback() {
@@ -227,7 +254,7 @@ class MainActivity : Activity() {
                             .orEmpty()
                         val size = sizes.maxByOrNull { it.width.toLong() * it.height }
                             ?: throw IllegalStateException("没有可用的 SurfaceTexture 输出尺寸")
-                        val texture = previewView.surfaceTexture
+                        val texture = preview.surfaceTexture
                             ?: throw IllegalStateException("预览 SurfaceTexture 不可用")
                         texture.setDefaultBufferSize(size.width, size.height)
                         previewBufferWidth = size.width
@@ -291,13 +318,14 @@ class MainActivity : Activity() {
     }
 
     private fun updatePreviewTransform() {
-        if (!::previewView.isInitialized || previewView.width == 0 || previewView.height == 0) return
+        val preview = previewView ?: return
+        if (preview.width == 0 || preview.height == 0) return
         if (previewBufferWidth <= 0 || previewBufferHeight <= 0) return
         val source = RectF(0f, 0f, previewBufferWidth.toFloat(), previewBufferHeight.toFloat())
-        val destination = RectF(0f, 0f, previewView.width.toFloat(), previewView.height.toFloat())
+        val destination = RectF(0f, 0f, preview.width.toFloat(), preview.height.toFloat())
         val matrix = Matrix()
         matrix.setRectToRect(source, destination, Matrix.ScaleToFit.CENTER)
-        previewView.setTransform(matrix)
+        preview.setTransform(matrix)
     }
 
     private fun stopPreview(updateStatus: Boolean = true) {
