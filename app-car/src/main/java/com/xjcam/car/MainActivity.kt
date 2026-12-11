@@ -9,8 +9,19 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.graphics.Matrix
+import android.graphics.RectF
+import android.graphics.SurfaceTexture
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.view.Surface
+import android.view.TextureView
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
@@ -20,8 +31,8 @@ import android.widget.TextView
 import org.json.JSONObject
 
 /**
- * Minimal car-side setup: select the four Camera2 IDs, start local MP4 recording,
- * and optionally connect this car to the owner's signaling server.
+ * Car-side diagnostic UI. Camera IDs can be previewed one at a time so the
+ * actual camera output can be identified before attempting multi-camera work.
  */
 class MainActivity : Activity() {
 
@@ -31,7 +42,16 @@ class MainActivity : Activity() {
     private lateinit var deviceIdInput: EditText
     private lateinit var wsUrlInput: EditText
     private lateinit var tokenInput: EditText
+    private lateinit var previewView: TextureView
+    private lateinit var previewButtons: LinearLayout
     private var lastReport: JSONObject? = null
+
+    private var pendingPreviewCameraId: String? = null
+    private var activePreviewCameraId: String? = null
+    private var previewCamera: CameraDevice? = null
+    private var previewSession: CameraCaptureSession? = null
+    private var previewSurface: Surface? = null
+    private val mainHandler by lazy { Handler(mainLooper) }
 
     private val statusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -64,6 +84,46 @@ class MainActivity : Activity() {
             textSize = 14f
             setPadding(0, 12, 0, 12)
         }
+        root.addView(statusView)
+
+        root.addView(TextView(this).apply {
+            text = "单路摄像头预览（一次只打开一个 ID）"
+            textSize = 16f
+            setPadding(0, 8, 0, 6)
+        })
+        previewView = TextureView(this).apply {
+            setBackgroundColor(android.graphics.Color.BLACK)
+            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+                    pendingPreviewCameraId?.let { openPreviewCamera(it) }
+                }
+
+                override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+                    updatePreviewTransform()
+                }
+
+                override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                    stopPreview()
+                    return true
+                }
+
+                override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+            }
+        }
+        root.addView(
+            previewView,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(210))
+        )
+
+        previewButtons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        root.addView(previewButtons)
+        root.addView(Button(this).apply {
+            text = "停止单路预览"
+            setOnClickListener { stopPreview() }
+        })
+
         cameraIdsInput = field("四路 Camera ID，例如 0,1,2,3")
         deviceIdInput = field("设备 ID，例如 xingjian7-001").apply { setText("xingjian7-001") }
         wsUrlInput = field("自建信令 WebSocket 地址，例如 wss://your-host/ws")
@@ -101,7 +161,6 @@ class MainActivity : Activity() {
         val scroll = ScrollView(this).apply {
             addView(reportView, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
-        root.addView(statusView)
         root.addView(cameraIdsInput)
         root.addView(scan)
         root.addView(deviceIdInput)
@@ -114,10 +173,143 @@ class MainActivity : Activity() {
         setContentView(root)
     }
 
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
     private fun field(hintText: String) = EditText(this).apply {
         hint = hintText
         setSingleLine(true)
         textSize = 14f
+    }
+
+    private fun renderPreviewButtons(report: JSONObject) {
+        previewButtons.removeAllViews()
+        val cameras = report.optJSONArray("cameras") ?: return
+        for (index in 0 until cameras.length()) {
+            val cameraId = cameras.optJSONObject(index)?.optString("cameraId") ?: continue
+            previewButtons.addView(Button(this).apply {
+                text = "预览 ID " + cameraId
+                setOnClickListener { openPreview(cameraId) }
+            })
+        }
+    }
+
+    private fun openPreview(cameraId: String) {
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            pendingPreviewCameraId = cameraId
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), REQUEST_CAMERA)
+            return
+        }
+        stopPreview(updateStatus = false)
+        pendingPreviewCameraId = cameraId
+        statusView.text = "正在打开 Camera ID " + cameraId + " …"
+        if (previewView.isAvailable) openPreviewCamera(cameraId)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun openPreviewCamera(cameraId: String) {
+        if (pendingPreviewCameraId != cameraId || !previewView.isAvailable) return
+        val manager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        try {
+            manager.openCamera(cameraId, object : CameraDevice.StateCallback() {
+                override fun onOpened(camera: CameraDevice) {
+                    if (pendingPreviewCameraId != cameraId || isFinishing) {
+                        camera.close()
+                        return
+                    }
+                    previewCamera = camera
+                    try {
+                        val chars = manager.getCameraCharacteristics(cameraId)
+                        val sizes = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                            ?.getOutputSizes(SurfaceTexture::class.java)
+                            .orEmpty()
+                        val size = sizes.maxByOrNull { it.width.toLong() * it.height }
+                            ?: throw IllegalStateException("没有可用的 SurfaceTexture 输出尺寸")
+                        val texture = previewView.surfaceTexture
+                            ?: throw IllegalStateException("预览 SurfaceTexture 不可用")
+                        texture.setDefaultBufferSize(size.width, size.height)
+                        updatePreviewTransform(size.width, size.height)
+                        val surface = Surface(texture)
+                        previewSurface = surface
+                        val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+                        request.addTarget(surface)
+                        request.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                        val fpsRanges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+                        fpsRanges?.firstOrNull { it.lower == 15 && it.upper == 15 }?.let {
+                            request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it)
+                        }
+                        camera.createCaptureSession(listOf(surface), object : CameraCaptureSession.StateCallback() {
+                            override fun onConfigured(session: CameraCaptureSession) {
+                                if (pendingPreviewCameraId != cameraId || previewCamera !== camera) {
+                                    session.close()
+                                    return
+                                }
+                                previewSession = session
+                                try {
+                                    session.setRepeatingRequest(request.build(), null, mainHandler)
+                                    activePreviewCameraId = cameraId
+                                    statusView.text = "正在预览 Camera ID " + cameraId +
+                                        "（输出 " + size.width + "×" + size.height + "）"
+                                } catch (e: Exception) {
+                                    statusView.text = "Camera ID " + cameraId + " 启动预览失败：" + e.message
+                                }
+                            }
+
+                            override fun onConfigureFailed(session: CameraCaptureSession) {
+                                session.close()
+                                statusView.text = "Camera ID " + cameraId + " 预览会话配置失败"
+                            }
+                        }, mainHandler)
+                    } catch (e: Exception) {
+                        camera.close()
+                        if (previewCamera === camera) previewCamera = null
+                        statusView.text = "Camera ID " + cameraId + " 创建预览失败：" + e.message
+                    }
+                }
+
+                override fun onDisconnected(camera: CameraDevice) {
+                    camera.close()
+                    if (previewCamera === camera) previewCamera = null
+                    activePreviewCameraId = null
+                    statusView.text = "Camera ID " + cameraId + " 已断开"
+                }
+
+                override fun onError(camera: CameraDevice, error: Int) {
+                    camera.close()
+                    if (previewCamera === camera) previewCamera = null
+                    activePreviewCameraId = null
+                    statusView.text = "Camera ID " + cameraId + " 打开失败，错误码 " + error
+                }
+            }, mainHandler)
+        } catch (e: Exception) {
+            statusView.text = "无法打开 Camera ID " + cameraId + "：" + e.message
+        }
+    }
+
+    private fun updatePreviewTransform(bufferWidth: Int? = null, bufferHeight: Int? = null) {
+        if (!::previewView.isInitialized || previewView.width == 0 || previewView.height == 0) return
+        val texture = previewView.surfaceTexture ?: return
+        val width = bufferWidth ?: texture.width
+        val height = bufferHeight ?: texture.height
+        if (width <= 0 || height <= 0) return
+        val source = RectF(0f, 0f, width.toFloat(), height.toFloat())
+        val destination = RectF(0f, 0f, previewView.width.toFloat(), previewView.height.toFloat())
+        val matrix = Matrix()
+        matrix.setRectToRect(source, destination, Matrix.ScaleToFit.CENTER)
+        previewView.setTransform(matrix)
+    }
+
+    private fun stopPreview(updateStatus: Boolean = true) {
+        pendingPreviewCameraId = null
+        activePreviewCameraId = null
+        runCatching { previewSession?.stopRepeating() }
+        runCatching { previewSession?.abortCaptures() }
+        runCatching { previewSession?.close() }
+        previewSession = null
+        runCatching { previewCamera?.close() }
+        previewCamera = null
+        runCatching { previewSurface?.release() }
+        previewSurface = null
+        if (updateStatus && ::statusView.isInitialized) statusView.text = "单路预览已停止"
     }
 
     private fun scanCameras() {
@@ -134,10 +326,12 @@ class MainActivity : Activity() {
                     cameraIdsInput.setText(firstFour.joinToString(","))
                 }
                 reportView.text = report.toString(2)
-                statusView.text = "系统向此 App 暴露 ${report.optInt("cameraCount")} 个 Camera2 ID；请核对四路物理摄像头映射"
+                renderPreviewButtons(report)
+                statusView.text = "系统向此 App 暴露 " + report.optInt("cameraCount") +
+                    " 个 Camera2 ID；可逐个预览确认实际画面"
             }
             .onFailure {
-                statusView.text = "扫描失败：${it.javaClass.simpleName}: ${it.message}"
+                statusView.text = "扫描失败：" + it.javaClass.simpleName + ": " + it.message
                 reportView.text = android.util.Log.getStackTraceString(it)
             }
     }
@@ -149,9 +343,10 @@ class MainActivity : Activity() {
         }
         val ids = cameraIdsInput.text.toString().split(",").map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         if (ids.size != 4) {
-            statusView.text = "请先扫描 Camera2，并填写四个不同的摄像头 ID"
+            statusView.text = "当前只发现或填写了 " + ids.size + " 个不同的 Camera ID；四路录像需要先确认四路输入，暂不启动"
             return
         }
+        stopPreview(updateStatus = false)
         val intent = Intent(this, XjcamRecorderService::class.java).apply {
             action = XjcamRecorderService.ACTION_START
             putExtra(XjcamRecorderService.EXTRA_CAMERA_IDS, ids.joinToString(","))
@@ -173,6 +368,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        stopPreview(updateStatus = false)
         runCatching { unregisterReceiver(statusReceiver) }
         super.onDestroy()
     }
@@ -181,7 +377,9 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQUEST_CAMERA && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
             scanCameras()
+            pendingPreviewCameraId?.let { openPreviewCamera(it) }
         } else if (requestCode == REQUEST_CAMERA) {
+            pendingPreviewCameraId = null
             statusView.text = "未授予摄像头权限，无法访问车机摄像头"
         }
     }
