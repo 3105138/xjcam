@@ -1,6 +1,7 @@
 package com.xjcam.car
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.ClipData
@@ -51,6 +52,8 @@ class MainActivity : Activity() {
     private var previewCamera: CameraDevice? = null
     private var previewSession: CameraCaptureSession? = null
     private var previewSurface: Surface? = null
+    private var previewBufferWidth = 0
+    private var previewBufferHeight = 0
     private val mainHandler by lazy { Handler(mainLooper) }
 
     private val statusReceiver = object : BroadcastReceiver() {
@@ -227,7 +230,9 @@ class MainActivity : Activity() {
                         val texture = previewView.surfaceTexture
                             ?: throw IllegalStateException("预览 SurfaceTexture 不可用")
                         texture.setDefaultBufferSize(size.width, size.height)
-                        updatePreviewTransform(size.width, size.height)
+                        previewBufferWidth = size.width
+                        previewBufferHeight = size.height
+                        updatePreviewTransform()
                         val surface = Surface(texture)
                         previewSurface = surface
                         val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
@@ -285,13 +290,10 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun updatePreviewTransform(bufferWidth: Int? = null, bufferHeight: Int? = null) {
+    private fun updatePreviewTransform() {
         if (!::previewView.isInitialized || previewView.width == 0 || previewView.height == 0) return
-        val texture = previewView.surfaceTexture ?: return
-        val width = bufferWidth ?: texture.width
-        val height = bufferHeight ?: texture.height
-        if (width <= 0 || height <= 0) return
-        val source = RectF(0f, 0f, width.toFloat(), height.toFloat())
+        if (previewBufferWidth <= 0 || previewBufferHeight <= 0) return
+        val source = RectF(0f, 0f, previewBufferWidth.toFloat(), previewBufferHeight.toFloat())
         val destination = RectF(0f, 0f, previewView.width.toFloat(), previewView.height.toFloat())
         val matrix = Matrix()
         matrix.setRectToRect(source, destination, Matrix.ScaleToFit.CENTER)
