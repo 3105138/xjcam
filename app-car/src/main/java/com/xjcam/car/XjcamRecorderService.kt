@@ -9,6 +9,8 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
+import android.os.Binder
+import android.view.SurfaceView
 import android.os.Looper
 import android.os.Environment
 import org.json.JSONObject
@@ -61,31 +63,38 @@ class XjcamRecorderService : Service() {
         }
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
+    inner class LocalBinder : Binder() {
+        fun startPreview(surfaceView: SurfaceView) = startPreviewOnView(surfaceView)
+        fun stopPreview() = stopPreviewInternal()
+        fun stopRecording() = stopRecordingInternal()
+    }
+
+    private val localBinder = LocalBinder()
+
+    override fun onBind(intent: Intent?): IBinder = localBinder
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_START -> startPipeline(intent)
+            ACTION_PREVIEW_START -> startPipeline(intent, startRecording = false)
+            ACTION_START -> startPipeline(intent, startRecording = true)
             ACTION_STOP -> stopEverything()
             else -> if (stream == null) stopSelf()
         }
         return START_NOT_STICKY
     }
 
-    private fun startPipeline(intent: Intent) {
-        if (stream != null) return
+    private fun startPipeline(intent: Intent, startRecording: Boolean) {
         startForegroundCompat()
-        deviceId = intent.getStringExtra(EXTRA_DEVICE_ID).orEmpty()
-        val ids = intent.getStringExtra(EXTRA_CAMERA_IDS).orEmpty()
-            .split(",").map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(4)
-
-        if (ids.size != 1) {
-            updateStatus("必须填写一个合成视频源 Camera2 ID；当前已确认 ID 1")
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+        deviceId = intent.getStringExtra(EXTRA_DEVICE_ID).orEmpty().ifBlank { deviceId }
+        if (stream != null) {
+            connectControlSocketIfConfigured(intent)
+            if (startRecording) startRecordingInternal()
             return
         }
 
+        val ids = intent.getStringExtra(EXTRA_CAMERA_IDS).orEmpty()
+            .split(",").map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(1)
+            .ifEmpty { listOf("1") }
         val videoSource = CameraStripVideoSource(this, ids) { message ->
             updateStatus(message)
         }
@@ -111,7 +120,7 @@ class XjcamRecorderService : Service() {
                     sendSocket(JSONObject().put("type", "push_stopped")
                         .put("sessionId", session).put("reason", reason.take(160)))
                 }
-                updateStatus("远程推流失败：$reason")
+                updateStatus("远程推流失败：" + reason)
             }
 
             override fun onDisconnect() {
@@ -135,7 +144,7 @@ class XjcamRecorderService : Service() {
             }
 
             override fun onNewBitrate(bitrate: Long) {
-                updateStatus("视频上行：${bitrate / 1000} kbps")
+                updateStatus("视频上行：" + (bitrate / 1000) + " kbps")
             }
         }
 
@@ -146,26 +155,86 @@ class XjcamRecorderService : Service() {
             )
             val audioReady = newStream.prepareAudio(44_100, true, 64_000)
             if (!videoReady || !audioReady) {
-                updateStatus("硬件编码器初始化失败：video=$videoReady audio=$audioReady")
+                updateStatus("硬件编码器初始化失败：video=" + videoReady + " audio=" + audioReady)
                 newStream.release()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return
             }
             stream = newStream
-            startNextSegment()
-            mainHandler.postDelayed(rotateTask, SEGMENT_LENGTH_MS)
-
-            val wsUrl = intent.getStringExtra(EXTRA_WS_URL).orEmpty().trim()
-            val token = intent.getStringExtra(EXTRA_DEVICE_TOKEN).orEmpty()
-            if (wsUrl.isNotBlank() && token.isNotBlank()) connectControlSocket(wsUrl, token)
-            updateStatus("四画面合成录像管线已启动")
+            connectControlSocketIfConfigured(intent)
+            if (startRecording) {
+                startRecordingInternal()
+                updateStatus("四画面合成录像管线已启动")
+            } else {
+                updateStatus("四画面预览管线已就绪，等待显示窗口")
+            }
         } catch (e: Exception) {
-            updateStatus("启动录像失败：${e.javaClass.simpleName}: ${e.message}")
+            updateStatus("启动视频管线失败：" + e.javaClass.simpleName + ": " + e.message)
             stream?.release()
             stream = null
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
+        }
+    }
+
+    private fun connectControlSocketIfConfigured(intent: Intent) {
+        if (socket != null) return
+        val wsUrl = intent.getStringExtra(EXTRA_WS_URL).orEmpty().trim()
+        val token = intent.getStringExtra(EXTRA_DEVICE_TOKEN).orEmpty()
+        if (wsUrl.isNotBlank() && token.isNotBlank()) connectControlSocket(wsUrl, token)
+    }
+
+    private fun startRecordingInternal() {
+        val current = stream ?: return
+        if (current.isRecording) {
+            updateStatus("本地录像已经在运行")
+            return
+        }
+        startNextSegment()
+        mainHandler.removeCallbacks(rotateTask)
+        mainHandler.postDelayed(rotateTask, SEGMENT_LENGTH_MS)
+    }
+
+    private fun startPreviewOnView(surfaceView: SurfaceView) {
+        val current = stream
+        if (current == null) {
+            updateStatus("视频管线尚未初始化，请稍后重试")
+            return
+        }
+        if (current.isOnPreview) {
+            updateStatus("四画面预览已经运行")
+            return
+        }
+        runCatching {
+            current.startPreview(surfaceView)
+            updateStatus("正在显示共享采集管线的 2×2 四画面预览")
+        }.onFailure {
+            updateStatus("启动四画面预览失败：" + it.javaClass.simpleName + ": " + it.message)
+        }
+    }
+
+    private fun stopPreviewInternal() {
+        val current = stream ?: return
+        if (current.isRecording || current.isStreaming) {
+            updateStatus("录像或远程推流正在使用摄像头；请先停止录像/远程查看")
+            return
+        }
+        runCatching { current.stopPreview() }
+            .onSuccess { updateStatus("四画面预览已停止") }
+            .onFailure { updateStatus("停止预览失败：" + it.message) }
+    }
+
+    private fun stopRecordingInternal() {
+        mainHandler.removeCallbacks(rotateTask)
+        stopCurrentRemote("recording_stopped")
+        val current = stream
+        if (current?.isRecording == true) {
+            runCatching { current.stopRecord() }
+                .onSuccess { updateStatus("录像已停止，实时预览保持开启") }
+                .onFailure { updateStatus("停止录像失败：" + it.message) }
+        } else {
+            updateStatus("当前没有正在运行的本地录像")
         }
     }
 
@@ -350,6 +419,7 @@ class XjcamRecorderService : Service() {
 
     companion object {
         const val ACTION_START = "com.xjcam.car.START"
+        const val ACTION_PREVIEW_START = "com.xjcam.car.PREVIEW_START"
         const val ACTION_STOP = "com.xjcam.car.STOP"
         const val ACTION_STATUS = "com.xjcam.car.STATUS"
         const val EXTRA_STATUS = "status"
