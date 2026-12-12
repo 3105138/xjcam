@@ -313,14 +313,11 @@ class CameraStripVideoSource(
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, input.textureId)
 
-        // Source strip, left-to-right: 0 right mirror, 1 rear, 2 front, 3 left mirror.
-        // Destination layout: top-left left-front, top-right right-front,
-        // bottom-left front, bottom-right rear.
+        // Preview and recording both use the shared tile-to-source mapping.
         val tileWidth = width / 2
         val tileHeight = height / 2
-        val sourceQuarterForTile = intArrayOf(3, 0, 2, 1)
         for (tile in 0 until 4) {
-            setCropTexCoords(sourceQuarterForTile[tile])
+            setCropTexCoords(tile)
             val x = if (tile % 2 == 0) 0 else tileWidth
             val y = if (tile < 2) tileHeight else 0
             val w = if (tile % 2 == 1) width - tileWidth else tileWidth
@@ -336,10 +333,9 @@ class CameraStripVideoSource(
     }
 
     private fun setCropTexCoords(tile: Int) {
-        val left = tile / 4f
-        val right = (tile + 1) / 4f
+        val coordinates = CameraStripLayout.textureCoordinatesForTile(tile)
         texCoords.clear()
-        texCoords.put(floatArrayOf(left, 1f, right, 1f, left, 0f, right, 0f))
+        texCoords.put(coordinates)
         texCoords.position(0)
         GLES20.glVertexAttribPointer(texCoordLocation, 2, GLES20.GL_FLOAT, false, 0, texCoords)
     }

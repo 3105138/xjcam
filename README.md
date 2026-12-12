@@ -59,7 +59,7 @@ The sample deployment exposes unencrypted RTMP/HLS and WebSocket for controlled 
 2. Grant Camera permission.
 3. Tap **扫描并读取 Camera2 ID**.
 4. The tested vehicle reports Camera ID 1 as a 5120x800 strip containing four views ordered right mirror, rear, front, left mirror. Camera ID 0 was enumerated but failed to preview in the user test.
-5. Use Camera ID 1. XJCam maps the four horizontal regions into top-left left-front, top-right right-front, bottom-left front, bottom-right rear, then writes one synthesized MP4 segment at a time under the app's Movies/XJCam directory.
+5. Use Camera ID 1. Both live preview and recording use the same four-view mapping: top-left left-front, top-right right-front, bottom-left front, bottom-right rear. The app writes one synthesized MP4 segment at a time under the app's Movies/XJCam directory.
 6. To enable remote viewing, configure the self-hosted WebSocket URL, device ID, and device token before starting.
 
 The compositor uses the user-confirmed 2x2 tile order. This is a camera-view arrangement, not a calibrated 360-degree bird's-eye surround-view projection.
@@ -77,7 +77,7 @@ The compositor uses the user-confirmed 2x2 tile order. This is a camera-view arr
 This is an early independent implementation, not yet a verified replacement for LingShi V3.0.38.
 
 - The target head unit exposes two Camera2 IDs to XJCam; ID 1 was observed to provide four camera views in one panoramic stream. ID 0 was enumerated but its preview failed. The reason for ID 0 failure remains unknown.
-- The single-source four-view crop compositor, single MP4 output and remote RTMP path are implemented in source, but the new recorder path still needs on-device validation.
+- The single-source four-view crop compositor is shared by the on-screen 2x2 preview and the MP4/RTMP video source. The live preview and recording output still require on-device visual validation.
 - The resolution (1280x720), frame rate (25 FPS), bit rate (2.5 Mbps) and five-minute segment interval are provisional defaults.
 - Remote viewing pauses the local recording controller to match the observed original behavior; this needs real-device validation.
 - The phone uses HLS playback from MediaMTX. Latency depends on network and server configuration.
