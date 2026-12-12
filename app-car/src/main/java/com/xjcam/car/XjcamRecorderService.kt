@@ -50,6 +50,7 @@ class XjcamRecorderService : Service() {
     private var localRecordingPausedForRemote = false
     private var statusText = "准备中"
     private var segmentFile: File? = null
+    private var pendingPreviewSurfaceView: SurfaceView? = null
 
     private val rotateTask = object : Runnable {
         override fun run() {
@@ -163,6 +164,10 @@ class XjcamRecorderService : Service() {
             }
             stream = newStream
             connectControlSocketIfConfigured(intent)
+            pendingPreviewSurfaceView?.let { pending ->
+                pendingPreviewSurfaceView = null
+                startPreviewOnView(pending)
+            }
             if (startRecording) {
                 startRecordingInternal()
                 updateStatus("四画面合成录像管线已启动")
@@ -199,7 +204,8 @@ class XjcamRecorderService : Service() {
     private fun startPreviewOnView(surfaceView: SurfaceView) {
         val current = stream
         if (current == null) {
-            updateStatus("视频管线尚未初始化，请稍后重试")
+            pendingPreviewSurfaceView = surfaceView
+            updateStatus("正在准备视频管线，预览窗口已排队等待启动")
             return
         }
         if (current.isOnPreview) {
@@ -215,6 +221,7 @@ class XjcamRecorderService : Service() {
     }
 
     private fun stopPreviewInternal() {
+        pendingPreviewSurfaceView = null
         val current = stream ?: return
         if (current.isRecording || current.isStreaming) {
             updateStatus("录像或远程推流正在使用摄像头；请先停止录像/远程查看")
