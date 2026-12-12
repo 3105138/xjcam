@@ -14,6 +14,11 @@ object CameraStripLayout {
         val quarter = sourceQuarterForTile[tile]
         val left = quarter / 4f
         val right = (quarter + 1) / 4f
-        return floatArrayOf(left, 1f, right, 1f, left, 0f, right, 0f)
+        // Camera ID 1's first source quarter (right mirror) is horizontally reversed.
+        // Flip only the top-right destination tile; recording shares this same mapping.
+        val flipHorizontal = tile == 1
+        val u0 = if (flipHorizontal) right else left
+        val u1 = if (flipHorizontal) left else right
+        return floatArrayOf(u0, 1f, u1, 1f, u0, 0f, u1, 0f)
     }
 }
