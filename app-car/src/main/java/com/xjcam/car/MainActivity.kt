@@ -210,6 +210,7 @@ class MainActivity : Activity() {
                 }
                 if (cameraId1Available) {
                     statusView.text = "已发现 Camera ID 1，正在启动四画面预览"
+                    ensureControlService()
                     if (previewEnabled && !recordingActive && !remoteActive) startLocalPreview()
                 } else {
                     statusView.text = "未发现 Camera ID 1"
@@ -219,6 +220,12 @@ class MainActivity : Activity() {
                 statusView.text = "扫描失败：" + it.javaClass.simpleName + ": " + it.message
                 reportView.text = android.util.Log.getStackTraceString(it)
             }
+    }
+
+    private fun ensureControlService() {
+        val intent = serviceIntent(XjcamRecorderService.ACTION_PREVIEW_START)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
+        bindRecorderService()
     }
 
     private fun startLocalPreview() {

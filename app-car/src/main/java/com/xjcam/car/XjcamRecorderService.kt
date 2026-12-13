@@ -71,6 +71,7 @@ class XjcamRecorderService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
+            ACTION_PREVIEW_START -> startPipeline(intent, startRecording = false)
             ACTION_START -> startPipeline(intent, startRecording = true)
             ACTION_STOP -> stopEverything()
             else -> if (stream == null) stopSelf()
@@ -393,6 +394,7 @@ class XjcamRecorderService : Service() {
     }
 
     companion object {
+        const val ACTION_PREVIEW_START = "com.xjcam.car.PREVIEW_START"
         const val ACTION_START = "com.xjcam.car.START"
         const val ACTION_STOP = "com.xjcam.car.STOP"
         const val ACTION_STATUS = "com.xjcam.car.STATUS"
