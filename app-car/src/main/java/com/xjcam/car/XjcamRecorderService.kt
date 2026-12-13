@@ -226,7 +226,6 @@ class XjcamRecorderService : Service() {
         if (width <= 0 || height <= 0) return
         val current = stream ?: return
         runCatching {
-            current.getGlInterface().setAspectRatioMode(AspectRatioMode.NONE)
         }.onFailure { updateStatus("设置预览尺寸失败：" + it.message) }
     }
 
