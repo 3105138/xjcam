@@ -11,8 +11,8 @@ android {
         applicationId = "com.xjcam.car"
         minSdk = 26
         targetSdk = 34
-        versionCode = 8
-        versionName = "0.3.5-live-record-mirror"
+        versionCode = 9
+        versionName = "0.3.6-no-mirror"
     }
 
     compileOptions {

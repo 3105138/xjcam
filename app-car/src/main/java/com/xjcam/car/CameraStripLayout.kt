@@ -14,13 +14,9 @@ object CameraStripLayout {
         val quarter = sourceQuarterForTile[tile]
         val left = quarter / 4f
         val right = (quarter + 1) / 4f
-        // Tiles 0-2 (left mirror, right mirror, front) require horizontal mirroring.
-        // The rear tile (3) remains horizontally unmirrored. All four keep the
-        // vertical inversion needed to correct the raw panoramic feed orientation.
-        return if (tile in 0..2) {
-            floatArrayOf(right, 0f, left, 0f, right, 1f, left, 1f)
-        } else {
-            floatArrayOf(left, 0f, right, 0f, left, 1f, right, 1f)
-        }
+        // The raw feed already has the correct left-right orientation for all four
+        // views. Do not mirror any tile: sample each source quarter from left to right.
+        // This shared mapping is used by both live preview and recording.
+        return floatArrayOf(left, 0f, right, 0f, left, 1f, right, 1f)
     }
 }
