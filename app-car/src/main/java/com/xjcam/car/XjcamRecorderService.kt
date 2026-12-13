@@ -20,6 +20,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import com.pedro.common.ConnectChecker
+import com.pedro.encoder.utils.gl.AspectRatioMode
 import com.pedro.encoder.input.sources.audio.NoAudioSource
 import com.pedro.library.base.recording.RecordController
 import com.pedro.library.rtmp.RtmpStream
@@ -66,6 +67,7 @@ class XjcamRecorderService : Service() {
 
     inner class LocalBinder : Binder() {
         fun startPreview(surfaceView: SurfaceView) = startPreviewOnView(surfaceView)
+        fun setPreviewViewport(width: Int, height: Int) = setPreviewViewportInternal(width, height)
         fun stopPreview() = stopPreviewInternal()
         fun stopRecording() = stopRecordingInternal()
     }
@@ -162,6 +164,7 @@ class XjcamRecorderService : Service() {
                 stopSelf()
                 return
             }
+            newStream.getGlInterface().setAspectRatioMode(AspectRatioMode.NONE)
             stream = newStream
             connectControlSocketIfConfigured(intent)
             pendingPreviewSurfaceView?.let { pending ->
@@ -213,23 +216,39 @@ class XjcamRecorderService : Service() {
             return
         }
         runCatching {
+            current.getGlInterface().setAspectRatioMode(AspectRatioMode.NONE)
             current.startPreview(surfaceView)
-            updateStatus("正在显示共享采集管线的 2×2 四画面预览")
+            setPreviewViewportInternal(surfaceView.width, surfaceView.height)
+            updateStatus("正在显示铺满右侧区域的 2×2 四画面预览")
         }.onFailure {
             updateStatus("启动四画面预览失败：" + it.javaClass.simpleName + ": " + it.message)
         }
     }
 
-    private fun stopPreviewInternal() {
-        pendingPreviewSurfaceView = null
+    private fun setPreviewViewportInternal(width: Int, height: Int) {
+        if (width <= 0 || height <= 0) return
         val current = stream ?: return
+        runCatching {
+            current.getGlInterface().setAspectRatioMode(AspectRatioMode.NONE)
+            current.getGlInterface().setPreviewResolution(width, height)
+        }.onFailure { updateStatus("设置预览尺寸失败：" + it.message) }
+    }
+
+    private fun stopPreviewInternal(): Boolean {
+        pendingPreviewSurfaceView = null
+        val current = stream ?: return false
         if (current.isRecording || current.isStreaming) {
             updateStatus("录像或远程推流正在使用摄像头；请先停止录像/远程查看")
-            return
+            return false
         }
-        runCatching { current.stopPreview() }
-            .onSuccess { updateStatus("四画面预览已停止") }
-            .onFailure { updateStatus("停止预览失败：" + it.message) }
+        return runCatching {
+            current.stopPreview()
+            updateStatus("四画面预览已停止")
+            true
+        }.getOrElse {
+            updateStatus("停止预览失败：" + it.message)
+            false
+        }
     }
 
     private fun stopRecordingInternal() {
@@ -438,7 +457,7 @@ class XjcamRecorderService : Service() {
         private const val NOTIFICATION_ID = 3801
         private const val SEGMENT_LENGTH_MS = 5 * 60 * 1000L
         private const val VIDEO_WIDTH = 1280
-        private const val VIDEO_HEIGHT = 720
+        private const val VIDEO_HEIGHT = 800
         private const val VIDEO_BITRATE = 2_500_000
         private const val VIDEO_FPS = 25
     }

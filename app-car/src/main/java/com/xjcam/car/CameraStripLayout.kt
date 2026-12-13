@@ -14,11 +14,9 @@ object CameraStripLayout {
         val quarter = sourceQuarterForTile[tile]
         val left = quarter / 4f
         val right = (quarter + 1) / 4f
-        // Both mirror-camera images are upside down on the raw strip.
-        // Rotate those two tiles by 180 degrees (horizontal + vertical flip).
-        if (tile == 0 || tile == 1) {
-            return floatArrayOf(right, 0f, left, 0f, right, 1f, left, 1f)
-        }
-        return floatArrayOf(left, 1f, right, 1f, left, 0f, right, 0f)
+        // All four raw views are mounted upside down relative to the requested
+        // cabin-facing tile orientation. Rotate every tile 180 degrees. This mapping
+        // is consumed by both the live preview and the MP4/RTMP compositor.
+        return floatArrayOf(right, 0f, left, 0f, right, 1f, left, 1f)
     }
 }
