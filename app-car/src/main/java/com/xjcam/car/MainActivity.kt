@@ -37,6 +37,7 @@ class MainActivity : Activity() {
     private lateinit var tokenInput: EditText
     private lateinit var previewContainer: FrameLayout
     private lateinit var previewToggleButton: Button
+    private lateinit var recordToggleButton: Button
 
     private var previewSurfaceView: SurfaceView? = null
     private var previewSurface: Surface? = null
@@ -74,6 +75,10 @@ class MainActivity : Activity() {
                     stopSharedPreview()
                     statusView.text = "远程查看正在使用摄像头"
                 }
+                XjcamRecorderService.ACTION_RECORDING_STATE -> {
+                    recordingActive = intent.getBooleanExtra(XjcamRecorderService.EXTRA_RECORDING_ACTIVE, false)
+                    recordToggleButton.text = if (recordingActive) "停止录像" else "开始录像"
+                }
                 XjcamRecorderService.ACTION_CAMERA_RELEASE -> {
                     remoteActive = false
                     if (previewEnabled && !recordingActive) {
@@ -89,6 +94,7 @@ class MainActivity : Activity() {
                         message.startsWith("创建录像失败")
                     )) {
                         recordingActive = false
+                        recordToggleButton.text = "开始录像"
                         if (previewEnabled && !remoteActive) {
                             mainHandler.postDelayed({ startSharedPreviewIfReady() }, CAMERA_REOPEN_DELAY_MS)
                         }
@@ -134,8 +140,11 @@ class MainActivity : Activity() {
         railContent.addView(statusView)
         previewToggleButton = railButton("停止预览") { togglePreview() }
         railContent.addView(previewToggleButton)
-        railContent.addView(railButton("开始本地录像") { startRecorder() })
-        railContent.addView(railButton("停止录像") { stopRecording() })
+        recordToggleButton = railButton("开始录像") { toggleRecording() }
+        railContent.addView(recordToggleButton)
+        railContent.addView(railButton("设置") {
+            startActivity(Intent(this, SettingsActivity::class.java))
+        })
 
         railContent.addView(label("设备 ID"))
         deviceIdInput = field("xingjian7-001").apply { setText("xingjian7-001") }
@@ -207,6 +216,39 @@ class MainActivity : Activity() {
         textSize = 12f
         setTextColor(android.graphics.Color.WHITE)
         setHintTextColor(0xFF9BA7B0.toInt())
+    }
+
+    /** Direction labels correspond to the four independently cropped views. */
+    private fun addDirectionLabels() {
+        previewContainer.post {
+            val halfWidth = previewContainer.width / 2
+            val halfHeight = previewContainer.height / 2
+            if (halfWidth <= 0 || halfHeight <= 0) return@post
+            addDirectionLabel("左", dp(12), dp(12))
+            addDirectionLabel("右", halfWidth + dp(12), dp(12))
+            addDirectionLabel("前", dp(12), halfHeight + dp(12))
+            addDirectionLabel("后", halfWidth + dp(12), halfHeight + dp(12))
+        }
+    }
+
+    private fun addDirectionLabel(text: String, left: Int, top: Int) {
+        val label = TextView(this).apply {
+            this.text = text
+            textSize = 17f
+            gravity = android.view.Gravity.CENTER
+            setTextColor(android.graphics.Color.WHITE)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(0xB8000000.toInt())
+                cornerRadius = dp(7).toFloat()
+                setStroke(dp(1), 0x66FFFFFF)
+            }
+            elevation = dp(4).toFloat()
+        }
+        previewContainer.addView(label, FrameLayout.LayoutParams(dp(42), dp(34)).apply {
+            leftMargin = left
+            topMargin = top
+        })
     }
 
     private fun scanCameras() {
@@ -282,6 +324,7 @@ class MainActivity : Activity() {
         previewContainer.addView(view, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
         ))
+        addDirectionLabels()
         previewToggleButton.text = "停止预览"
     }
 
@@ -320,6 +363,10 @@ class MainActivity : Activity() {
             ensurePreviewSurface()
             startSharedPreviewIfReady()
         }
+    }
+
+    private fun toggleRecording() {
+        if (recordingActive) stopRecording() else startRecorder()
     }
 
     private fun serviceIntent(action: String) = Intent(this, XjcamRecorderService::class.java).apply {
@@ -376,6 +423,7 @@ class MainActivity : Activity() {
     private fun registerServiceReceiver() {
         val filter = IntentFilter().apply {
             addAction(XjcamRecorderService.ACTION_STATUS)
+            addAction(XjcamRecorderService.ACTION_RECORDING_STATE)
             addAction(XjcamRecorderService.ACTION_CAMERA_TAKEOVER)
             addAction(XjcamRecorderService.ACTION_CAMERA_RELEASE)
         }

@@ -12,7 +12,9 @@ import android.os.IBinder
 import android.os.Binder
 import android.os.Looper
 import android.os.Environment
+import android.net.Uri
 import android.view.Surface
+import androidx.documentfile.provider.DocumentFile
 import org.json.JSONObject
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -53,6 +55,17 @@ class XjcamRecorderService : Service() {
     private var pendingPreviewSurface: Surface? = null
     private var pendingPreviewWidth = 0
     private var pendingPreviewHeight = 0
+    private var vehicleSignalReader: VehicleSignalReader? = null
+    private var autoRecordingOwned = false
+    private var autoStopLatched = false
+    private var lastAutoStatus = ""
+
+    private val vehiclePollTask = object : Runnable {
+        override fun run() {
+            pollAutomaticRecording()
+            mainHandler.postDelayed(this, AUTO_RECORD_POLL_MS)
+        }
+    }
 
     private val rotateTask = object : Runnable {
         override fun run() {
@@ -105,6 +118,8 @@ class XjcamRecorderService : Service() {
 
     private fun startPipeline(intent: Intent, startRecording: Boolean) {
         startForegroundCompat()
+        mainHandler.removeCallbacks(vehiclePollTask)
+        mainHandler.post(vehiclePollTask)
         deviceId = intent.getStringExtra(EXTRA_DEVICE_ID).orEmpty().ifBlank { deviceId }
         if (stream != null) {
             connectControlSocketIfConfigured(intent)
@@ -225,36 +240,54 @@ class XjcamRecorderService : Service() {
         if (wsUrl.isNotBlank() && token.isNotBlank()) connectControlSocket(wsUrl, token)
     }
 
-    private fun startRecordingInternal() {
+    private fun startRecordingInternal(autoTriggered: Boolean = false) {
         val current = stream ?: return
         if (current.isRecording) {
+            if (autoTriggered) autoRecordingOwned = true
             updateStatus("本地录像已经在运行")
             return
         }
+        autoRecordingOwned = autoTriggered
         startNextSegment()
         mainHandler.removeCallbacks(rotateTask)
         mainHandler.postDelayed(rotateTask, SEGMENT_LENGTH_MS)
     }
 
-
-    private fun stopRecordingInternal() {
+    private fun stopRecordingInternal(autoStop: Boolean = false) {
         mainHandler.removeCallbacks(rotateTask)
+        val wasAutoRecording = autoRecordingOwned
+        autoRecordingOwned = false
+        if (wasAutoRecording && !autoStop) autoStopLatched = true
         stopCurrentRemote("recording_stopped")
         val current = stream
         if (current?.isRecording == true) {
             runCatching { current.stopRecord() }
-                .onSuccess { updateStatus("录像已停止，实时预览保持开启") }
-                .onFailure { updateStatus("停止录像失败：" + it.message) }
+                .onSuccess {
+                    notifyRecordingState(false)
+                    updateStatus(if (autoStop) "主驾车门已打开，自动录像已停止" else "录像已停止，实时预览保持开启")
+                }
+                .onFailure {
+                    notifyRecordingState(false)
+                    updateStatus("停止录像失败：" + it.message)
+                }
         } else {
+            notifyRecordingState(false)
             updateStatus("当前没有正在运行的本地录像")
         }
     }
 
     private fun startNextSegment() {
         val current = stream ?: return
-        val directory = File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "XJCam")
+        val preferences = getSharedPreferences(SettingsActivity.PREFS_NAME, MODE_PRIVATE)
+        val customTreeUri = preferences.getString(SettingsActivity.KEY_RECORD_TREE_URI, null)
+        val directory = if (!customTreeUri.isNullOrBlank()) {
+            File(cacheDir, "xjcam_recording_staging")
+        } else {
+            File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "XJCam")
+        }
         if (!directory.exists() && !directory.mkdirs()) {
             updateStatus("无法创建录像目录：${directory.absolutePath}")
+            autoRecordingOwned = false
             return
         }
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
@@ -265,13 +298,121 @@ class XjcamRecorderService : Service() {
                 when (status) {
                     RecordController.Status.STARTED,
                     RecordController.Status.RECORDING,
-                    RecordController.Status.RESUMED -> updateStatus("正在录像：${file.name}")
+                    RecordController.Status.RESUMED -> {
+                        notifyRecordingState(true)
+                        updateStatus("正在录像：${file.name}")
+                    }
                     RecordController.Status.PAUSED -> updateStatus("录像已暂停")
-                    RecordController.Status.STOPPED -> updateStatus("录像已保存：${file.name}")
+                    RecordController.Status.STOPPED -> {
+                        notifyRecordingState(false)
+                        saveFinishedSegment(file)
+                    }
                 }
             }
         } catch (e: Exception) {
+            autoRecordingOwned = false
+            notifyRecordingState(false)
             updateStatus("创建录像失败：${e.message}")
+        }
+    }
+
+    /** Copy finished staging MP4 files into the SAF folder selected in Settings. */
+    private fun saveFinishedSegment(file: File) {
+        val preferences = getSharedPreferences(SettingsActivity.PREFS_NAME, MODE_PRIVATE)
+        val rawTreeUri = preferences.getString(SettingsActivity.KEY_RECORD_TREE_URI, null)
+        if (rawTreeUri.isNullOrBlank()) {
+            updateStatus("录像已保存：${file.absolutePath}")
+            return
+        }
+        Thread({
+            try {
+                val tree = DocumentFile.fromTreeUri(this, Uri.parse(rawTreeUri))
+                    ?: throw IllegalStateException("无法打开所选录像目录")
+                if (!tree.canWrite()) throw IllegalStateException("所选录像目录没有写入权限")
+                val old = tree.findFile(file.name)
+                old?.delete()
+                val destination = tree.createFile("video/mp4", file.name)
+                    ?: throw IllegalStateException("无法在所选目录创建 MP4 文件")
+                val output = contentResolver.openOutputStream(destination.uri, "w")
+                    ?: throw IllegalStateException("无法写入所选目录")
+                output.use { out ->
+                    file.inputStream().use { input -> input.copyTo(out) }
+                }
+                file.delete()
+                mainHandler.post { updateStatus("录像已保存到所选目录：${file.name}") }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    updateStatus("录像已暂存，但复制到所选目录失败：${e.message}。文件保留在：${file.absolutePath}")
+                }
+            }
+        }, "xjcam-save-segment").start()
+    }
+
+    private fun notifyRecordingState(active: Boolean) {
+        sendBroadcast(
+            Intent(ACTION_RECORDING_STATE)
+                .setPackage(packageName)
+                .putExtra(EXTRA_RECORDING_ACTIVE, active)
+        )
+    }
+
+    private fun publishAutoStatus(message: String) {
+        if (message == lastAutoStatus) return
+        lastAutoStatus = message
+        getSharedPreferences(SettingsActivity.PREFS_NAME, MODE_PRIVATE)
+            .edit().putString(SettingsActivity.KEY_AUTO_STATUS, message).apply()
+        sendBroadcast(
+            Intent(ACTION_AUTO_STATUS)
+                .setPackage(packageName)
+                .putExtra(EXTRA_AUTO_STATUS, message)
+        )
+    }
+
+    private fun pollAutomaticRecording() {
+        val preferences = getSharedPreferences(SettingsActivity.PREFS_NAME, MODE_PRIVATE)
+        if (!preferences.getBoolean(SettingsActivity.KEY_AUTO_RECORD_ENABLED, false)) {
+            if (autoRecordingOwned) {
+                stopRecordingInternal()
+                publishAutoStatus("自动录像已关闭，自动录像任务已停止")
+            } else {
+                publishAutoStatus("自动录像已关闭")
+            }
+            return
+        }
+
+        try {
+            val reader = vehicleSignalReader ?: VehicleSignalReader(this).also {
+                vehicleSignalReader = it
+            }
+            val state = reader.readState()
+            val inPark = state.gearSelection == VehicleSignalReader.GEAR_PARK
+            val driverDoorOpen = state.driverDoorPosition > 0
+
+            if (inPark && !autoRecordingOwned) autoStopLatched = false
+
+            val remoteInUse = activeSessionId != null || pendingSessionId != null
+            if (!remoteInUse) {
+                if (autoRecordingOwned && driverDoorOpen) {
+                    autoStopLatched = true
+                    stopRecordingInternal(autoStop = true)
+                } else if (
+                    !autoRecordingOwned &&
+                    stream?.isRecording != true &&
+                    !autoStopLatched &&
+                    !inPark &&
+                    !driverDoorOpen
+                ) {
+                    startRecordingInternal(autoTriggered = true)
+                    publishAutoStatus("检测到车辆已离开 P 挡，正在自动启动录像")
+                }
+            }
+
+            publishAutoStatus(
+                "车辆信号正常：${if (inPark) "P 挡" else "非 P 挡"}；主驾车门${if (driverDoorOpen) "已打开" else "已关闭"}"
+            )
+        } catch (e: Exception) {
+            val detail = e.cause?.message ?: e.message ?: e.javaClass.simpleName
+            publishAutoStatus("自动录像暂不可用：无法读取挡位/主驾车门信号（${detail}）")
         }
     }
 
@@ -415,6 +556,9 @@ class XjcamRecorderService : Service() {
 
     private fun stopEverything() {
         mainHandler.removeCallbacks(rotateTask)
+        mainHandler.removeCallbacks(vehiclePollTask)
+        runCatching { vehicleSignalReader?.close() }
+        vehicleSignalReader = null
         stopCurrentRemote("service_stopped")
         runCatching { stream?.stopRecord() }
         runCatching { stream?.release() }
@@ -428,6 +572,9 @@ class XjcamRecorderService : Service() {
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(rotateTask)
+        mainHandler.removeCallbacks(vehiclePollTask)
+        runCatching { vehicleSignalReader?.close() }
+        vehicleSignalReader = null
         runCatching { stream?.release() }
         stream = null
         pendingPreviewSurface = null
@@ -442,9 +589,13 @@ class XjcamRecorderService : Service() {
         const val ACTION_START = "com.xjcam.car.START"
         const val ACTION_STOP = "com.xjcam.car.STOP"
         const val ACTION_STATUS = "com.xjcam.car.STATUS"
+        const val ACTION_RECORDING_STATE = "com.xjcam.car.RECORDING_STATE"
+        const val ACTION_AUTO_STATUS = "com.xjcam.car.AUTO_STATUS"
         const val ACTION_CAMERA_TAKEOVER = "com.xjcam.car.CAMERA_TAKEOVER"
         const val ACTION_CAMERA_RELEASE = "com.xjcam.car.CAMERA_RELEASE"
         const val EXTRA_STATUS = "status"
+        const val EXTRA_RECORDING_ACTIVE = "recording_active"
+        const val EXTRA_AUTO_STATUS = "auto_status"
         const val EXTRA_CAMERA_IDS = "camera_ids"
         const val EXTRA_DEVICE_ID = "device_id"
         const val EXTRA_WS_URL = "ws_url"
@@ -457,5 +608,6 @@ class XjcamRecorderService : Service() {
         private const val VIDEO_BITRATE = 2_500_000
         private const val VIDEO_FPS = 25
         private const val CAMERA_HANDOFF_DELAY_MS = 700L
+        private const val AUTO_RECORD_POLL_MS = 1_500L
     }
 }
