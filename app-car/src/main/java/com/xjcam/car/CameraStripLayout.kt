@@ -14,9 +14,13 @@ object CameraStripLayout {
         val quarter = sourceQuarterForTile[tile]
         val left = quarter / 4f
         val right = (quarter + 1) / 4f
-        // All four raw views are mounted upside down relative to the requested
-        // cabin-facing tile orientation. Rotate every tile 180 degrees. This mapping
-        // is consumed by both the live preview and the MP4/RTMP compositor.
-        return floatArrayOf(right, 0f, left, 0f, right, 1f, left, 1f)
+        // Tiles 0-2 (left mirror, right mirror, front) require horizontal mirroring.
+        // The rear tile (3) remains horizontally unmirrored. All four keep the
+        // vertical inversion needed to correct the raw panoramic feed orientation.
+        return if (tile in 0..2) {
+            floatArrayOf(right, 0f, left, 0f, right, 1f, left, 1f)
+        } else {
+            floatArrayOf(left, 0f, right, 0f, left, 1f, right, 1f)
+        }
     }
 }

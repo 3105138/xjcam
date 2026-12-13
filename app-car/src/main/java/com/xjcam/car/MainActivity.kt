@@ -347,15 +347,14 @@ class MainActivity : Activity() {
             statusView.text = "尚未确认 Camera ID 1，请先扫描摄像头"
             return
         }
+        // Keep RootEncoder's preview attached. startRecord() adds the encoder output
+        // to the already-running GL pipeline, so the display and MP4 receive the same frames.
         recordingActive = true
-        stopSharedPreview()
-        statusView.text = "正在切换到本地录像…"
-        mainHandler.postDelayed({
-            val intent = serviceIntent(XjcamRecorderService.ACTION_START)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
-            bindRecorderService()
-            statusView.text = "正在启动四画面合成录像…"
-        }, CAMERA_REOPEN_DELAY_MS)
+        statusView.text = "正在保持实时预览并启动录像…"
+        val intent = serviceIntent(XjcamRecorderService.ACTION_START)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
+        bindRecorderService()
+        statusView.text = "正在启动四画面合成录像（实时预览保持开启）"
     }
 
     private fun stopRecording() {
