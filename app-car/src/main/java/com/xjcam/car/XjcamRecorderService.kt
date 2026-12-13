@@ -10,7 +10,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Binder
-import android.view.SurfaceView
 import android.os.Looper
 import android.os.Environment
 import org.json.JSONObject
@@ -50,7 +49,6 @@ class XjcamRecorderService : Service() {
     private var localRecordingPausedForRemote = false
     private var statusText = "准备中"
     private var segmentFile: File? = null
-    private var pendingPreviewSurfaceView: SurfaceView? = null
 
     private val rotateTask = object : Runnable {
         override fun run() {
@@ -65,19 +63,14 @@ class XjcamRecorderService : Service() {
     }
 
     inner class LocalBinder : Binder() {
-        fun startPreview(surfaceView: SurfaceView) = startPreviewOnView(surfaceView)
-        fun setPreviewViewport(width: Int, height: Int) = setPreviewViewportInternal(width, height)
-        fun stopPreview() = stopPreviewInternal()
         fun stopRecording() = stopRecordingInternal()
     }
-
     private val localBinder = LocalBinder()
 
     override fun onBind(intent: Intent?): IBinder = localBinder
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_PREVIEW_START -> startPipeline(intent, startRecording = false)
             ACTION_START -> startPipeline(intent, startRecording = true)
             ACTION_STOP -> stopEverything()
             else -> if (stream == null) stopSelf()
@@ -121,6 +114,7 @@ class XjcamRecorderService : Service() {
                 if (session != null) {
                     sendSocket(JSONObject().put("type", "push_stopped")
                         .put("sessionId", session).put("reason", reason.take(160)))
+                    sendBroadcast(Intent(ACTION_CAMERA_RELEASE).setPackage(packageName))
                 }
                 updateStatus("远程推流失败：" + reason)
             }
@@ -133,6 +127,7 @@ class XjcamRecorderService : Service() {
                 if (session != null) {
                     sendSocket(JSONObject().put("type", "push_stopped")
                         .put("sessionId", session).put("reason", "rtmp_disconnected"))
+                    sendBroadcast(Intent(ACTION_CAMERA_RELEASE).setPackage(packageName))
                 }
                 updateStatus("远程视频已断开")
             }
@@ -165,10 +160,6 @@ class XjcamRecorderService : Service() {
             }
             stream = newStream
             connectControlSocketIfConfigured(intent)
-            pendingPreviewSurfaceView?.let { pending ->
-                pendingPreviewSurfaceView = null
-                startPreviewOnView(pending)
-            }
             if (startRecording) {
                 startRecordingInternal()
                 updateStatus("四画面合成录像管线已启动")
@@ -202,49 +193,6 @@ class XjcamRecorderService : Service() {
         mainHandler.postDelayed(rotateTask, SEGMENT_LENGTH_MS)
     }
 
-    private fun startPreviewOnView(surfaceView: SurfaceView) {
-        val current = stream
-        if (current == null) {
-            pendingPreviewSurfaceView = surfaceView
-            updateStatus("正在准备视频管线，预览窗口已排队等待启动")
-            return
-        }
-        if (current.isOnPreview) {
-            updateStatus("四画面预览已经运行")
-            return
-        }
-        runCatching {
-            current.startPreview(surfaceView)
-            setPreviewViewportInternal(surfaceView.width, surfaceView.height)
-            updateStatus("正在显示铺满右侧区域的 2×2 四画面预览")
-        }.onFailure {
-            updateStatus("启动四画面预览失败：" + it.javaClass.simpleName + ": " + it.message)
-        }
-    }
-
-    private fun setPreviewViewportInternal(width: Int, height: Int) {
-        if (width <= 0 || height <= 0) return
-        val current = stream ?: return
-        runCatching {
-        }.onFailure { updateStatus("设置预览尺寸失败：" + it.message) }
-    }
-
-    private fun stopPreviewInternal(): Boolean {
-        pendingPreviewSurfaceView = null
-        val current = stream ?: return false
-        if (current.isRecording || current.isStreaming) {
-            updateStatus("录像或远程推流正在使用摄像头；请先停止录像/远程查看")
-            return false
-        }
-        return runCatching {
-            current.stopPreview()
-            updateStatus("四画面预览已停止")
-            true
-        }.getOrElse {
-            updateStatus("停止预览失败：" + it.message)
-            false
-        }
-    }
 
     private fun stopRecordingInternal() {
         mainHandler.removeCallbacks(rotateTask)
@@ -338,14 +286,19 @@ class XjcamRecorderService : Service() {
             current.pauseRecord()
             localRecordingPausedForRemote = true
         }
-        runCatching { current.startStream(url) }
-            .onFailure {
-                pendingSessionId = null
-                resumeLocalRecording()
-                sendSocket(JSONObject().put("type", "push_stopped")
-                    .put("sessionId", session).put("reason", it.message ?: "start_failed"))
-                updateStatus("启动 RTMP 推流失败：${it.message}")
-            }
+        sendBroadcast(Intent(ACTION_CAMERA_TAKEOVER).setPackage(packageName))
+        mainHandler.postDelayed({
+            if (pendingSessionId != session) return@postDelayed
+            runCatching { current.startStream(url) }
+                .onFailure {
+                    pendingSessionId = null
+                    resumeLocalRecording()
+                    sendBroadcast(Intent(ACTION_CAMERA_RELEASE).setPackage(packageName))
+                    sendSocket(JSONObject().put("type", "push_stopped")
+                        .put("sessionId", session).put("reason", it.message ?: "start_failed"))
+                    updateStatus("启动 RTMP 推流失败：" + it.message)
+                }
+        }, CAMERA_HANDOFF_DELAY_MS)
     }
 
     private fun handleStopPush(message: JSONObject) {
@@ -364,6 +317,7 @@ class XjcamRecorderService : Service() {
         if (session != null) {
             sendSocket(JSONObject().put("type", "push_stopped")
                 .put("sessionId", session).put("reason", reason.take(160)))
+            sendBroadcast(Intent(ACTION_CAMERA_RELEASE).setPackage(packageName))
         }
         updateStatus("远程查看已结束")
     }
@@ -440,9 +394,10 @@ class XjcamRecorderService : Service() {
 
     companion object {
         const val ACTION_START = "com.xjcam.car.START"
-        const val ACTION_PREVIEW_START = "com.xjcam.car.PREVIEW_START"
         const val ACTION_STOP = "com.xjcam.car.STOP"
         const val ACTION_STATUS = "com.xjcam.car.STATUS"
+        const val ACTION_CAMERA_TAKEOVER = "com.xjcam.car.CAMERA_TAKEOVER"
+        const val ACTION_CAMERA_RELEASE = "com.xjcam.car.CAMERA_RELEASE"
         const val EXTRA_STATUS = "status"
         const val EXTRA_CAMERA_IDS = "camera_ids"
         const val EXTRA_DEVICE_ID = "device_id"
@@ -455,5 +410,6 @@ class XjcamRecorderService : Service() {
         private const val VIDEO_HEIGHT = 720
         private const val VIDEO_BITRATE = 2_500_000
         private const val VIDEO_FPS = 25
+        private const val CAMERA_HANDOFF_DELAY_MS = 700L
     }
 }
