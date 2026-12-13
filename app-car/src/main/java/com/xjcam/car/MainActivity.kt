@@ -16,6 +16,9 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
@@ -25,7 +28,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import org.json.JSONObject
 
-/** Landscape car UI: left control rail and full-height right live preview. */
+/** Landscape car UI. Live preview and recording share one CameraStripVideoSource pipeline. */
 class MainActivity : Activity() {
     private lateinit var statusView: TextView
     private lateinit var reportView: TextView
@@ -35,7 +38,10 @@ class MainActivity : Activity() {
     private lateinit var previewContainer: FrameLayout
     private lateinit var previewToggleButton: Button
 
-    private var cameraPreview: CameraStripPreviewView? = null
+    private var previewSurfaceView: SurfaceView? = null
+    private var previewSurface: Surface? = null
+    private var previewSurfaceWidth = 0
+    private var previewSurfaceHeight = 0
     private var activityResumed = false
     private var lastReport: JSONObject? = null
     private var recorderBinder: XjcamRecorderService.LocalBinder? = null
@@ -50,7 +56,9 @@ class MainActivity : Activity() {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             recorderBinder = service as? XjcamRecorderService.LocalBinder
             serviceBound = recorderBinder != null
+            startSharedPreviewIfReady()
         }
+
         override fun onServiceDisconnected(name: ComponentName?) {
             recorderBinder = null
             serviceBound = false
@@ -63,24 +71,26 @@ class MainActivity : Activity() {
             when (intent?.action) {
                 XjcamRecorderService.ACTION_CAMERA_TAKEOVER -> {
                     remoteActive = true
-                    stopLocalPreview()
+                    stopSharedPreview()
                     statusView.text = "远程查看正在使用摄像头"
                 }
                 XjcamRecorderService.ACTION_CAMERA_RELEASE -> {
                     remoteActive = false
                     if (previewEnabled && !recordingActive) {
-                        mainHandler.postDelayed({ startLocalPreview() }, CAMERA_REOPEN_DELAY_MS)
+                        mainHandler.postDelayed({ startSharedPreviewIfReady() }, CAMERA_REOPEN_DELAY_MS)
                     }
                 }
                 XjcamRecorderService.ACTION_STATUS -> {
                     val message = intent.getStringExtra(XjcamRecorderService.EXTRA_STATUS) ?: "运行中"
                     statusView.text = message
-                    if (recordingActive && (message.startsWith("启动视频管线失败") ||
-                                message.startsWith("硬件编码器初始化失败") ||
-                                message.startsWith("创建录像失败"))) {
+                    if (recordingActive && (
+                        message.startsWith("启动视频管线失败") ||
+                        message.startsWith("硬件编码器初始化失败") ||
+                        message.startsWith("创建录像失败")
+                    )) {
                         recordingActive = false
                         if (previewEnabled && !remoteActive) {
-                            mainHandler.postDelayed({ startLocalPreview() }, CAMERA_REOPEN_DELAY_MS)
+                            mainHandler.postDelayed({ startSharedPreviewIfReady() }, CAMERA_REOPEN_DELAY_MS)
                         }
                     }
                 }
@@ -175,12 +185,14 @@ class MainActivity : Activity() {
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
     private fun label(text: String) = TextView(this).apply {
         this.text = text
         textSize = 11f
         setTextColor(0xFFB9C5CE.toInt())
         setPadding(0, dp(5), 0, dp(2))
     }
+
     private fun railButton(text: String, action: () -> Unit) = Button(this).apply {
         this.text = text
         textSize = 12f
@@ -188,6 +200,7 @@ class MainActivity : Activity() {
         setPadding(dp(4), dp(2), dp(4), dp(2))
         setOnClickListener { action() }
     }
+
     private fun field(hintText: String) = EditText(this).apply {
         hint = hintText
         setSingleLine(true)
@@ -210,9 +223,9 @@ class MainActivity : Activity() {
                     cameras.optJSONObject(it)?.optString("cameraId") == "1"
                 }
                 if (cameraId1Available) {
-                    statusView.text = "已发现 Camera ID 1，正在启动四画面预览"
+                    statusView.text = "已发现 Camera ID 1，正在准备共享视频管线"
                     ensureControlService()
-                    if (previewEnabled && !recordingActive && !remoteActive) startLocalPreview()
+                    ensurePreviewSurface()
                 } else {
                     statusView.text = "未发现 Camera ID 1"
                 }
@@ -229,32 +242,66 @@ class MainActivity : Activity() {
         bindRecorderService()
     }
 
-    private fun startLocalPreview() {
-        if (!previewEnabled || recordingActive || remoteActive || !cameraId1Available ||
-            cameraPreview != null || checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return
-        previewContainer.removeAllViews()
-        statusView.text = "正在打开 Camera ID 1…"
-        val view = CameraStripPreviewView(this, "1") { message ->
-            runOnUiThread { statusView.text = message }
+    /** Create a display Surface only; the Service's shared VideoSource owns Camera2 and OpenGL. */
+    private fun ensurePreviewSurface() {
+        if (!previewEnabled || recordingActive || remoteActive || !cameraId1Available) return
+        val existing = previewSurfaceView
+        if (existing != null) {
+            startSharedPreviewIfReady()
+            return
         }
-        cameraPreview = view
+        previewContainer.removeAllViews()
+        statusView.text = "正在创建录像合成预览窗口…"
+        val view = SurfaceView(this)
+        previewSurfaceView = view
+        view.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                previewSurface = holder.surface
+                view.post {
+                    previewSurfaceWidth = view.width.coerceAtLeast(1)
+                    previewSurfaceHeight = view.height.coerceAtLeast(1)
+                    startSharedPreviewIfReady()
+                }
+            }
+
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                previewSurface = holder.surface
+                previewSurfaceWidth = width.coerceAtLeast(1)
+                previewSurfaceHeight = height.coerceAtLeast(1)
+                recorderBinder?.stopPreview()
+                startSharedPreviewIfReady()
+            }
+
+            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                stopSharedPreview()
+                previewSurface = null
+                previewSurfaceWidth = 0
+                previewSurfaceHeight = 0
+            }
+        })
         previewContainer.addView(view, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
         ))
-        // GLSurfaceView does not follow Activity lifecycle automatically.
-        // It must be explicitly resumed after it has been attached to the view tree.
-        if (activityResumed) {
-            view.onResume()
-            statusView.text = "OpenGL 预览线程已启动，正在等待 Camera ID 1 画面…"
-        }
         previewToggleButton.text = "停止预览"
     }
 
-    private fun stopLocalPreview() {
-        val view = cameraPreview ?: return
-        cameraPreview = null
-        previewContainer.removeView(view)
-        view.shutdown()
+    /** Start RootEncoder's preview target. It uses the exact same CameraStripVideoSource
+     * and GL compositor that startRecord()/startStream() use. */
+    private fun startSharedPreviewIfReady() {
+        if (!activityResumed || !previewEnabled || recordingActive || remoteActive) return
+        val surface = previewSurface ?: return
+        if (!surface.isValid || previewSurfaceWidth <= 0 || previewSurfaceHeight <= 0) return
+        val binder = recorderBinder ?: return
+        runCatching {
+            binder.startPreview(surface, previewSurfaceWidth, previewSurfaceHeight)
+            statusView.text = "实时预览已接入录像合成管线"
+        }.onFailure {
+            statusView.text = "启动共享预览失败：${it.javaClass.simpleName}: ${it.message}"
+        }
+    }
+
+    private fun stopSharedPreview() {
+        runCatching { recorderBinder?.stopPreview() }
     }
 
     private fun togglePreview() {
@@ -264,13 +311,14 @@ class MainActivity : Activity() {
         }
         if (previewEnabled) {
             previewEnabled = false
-            stopLocalPreview()
+            stopSharedPreview()
             previewToggleButton.text = "开始预览"
             statusView.text = "预览已停止"
         } else {
             previewEnabled = true
             previewToggleButton.text = "停止预览"
-            startLocalPreview()
+            ensurePreviewSurface()
+            startSharedPreviewIfReady()
         }
     }
 
@@ -300,8 +348,8 @@ class MainActivity : Activity() {
             return
         }
         recordingActive = true
-        stopLocalPreview()
-        statusView.text = "正在切换摄像头到录像管线…"
+        stopSharedPreview()
+        statusView.text = "正在切换到本地录像…"
         mainHandler.postDelayed({
             val intent = serviceIntent(XjcamRecorderService.ACTION_START)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
@@ -315,15 +363,14 @@ class MainActivity : Activity() {
             statusView.text = "当前没有本地录像"
             return
         }
-        if (recorderBinder != null) {
-            recorderBinder?.stopRecording()
-        } else {
-            startService(Intent(this, XjcamRecorderService::class.java).setAction(XjcamRecorderService.ACTION_STOP))
-        }
-        statusView.text = "正在停止录像并恢复预览…"
+        recorderBinder?.stopRecording()
+            ?: run {
+                startService(Intent(this, XjcamRecorderService::class.java).setAction(XjcamRecorderService.ACTION_STOP))
+            }
+        statusView.text = "正在停止录像并恢复共享预览…"
         mainHandler.postDelayed({
             recordingActive = false
-            if (previewEnabled && !remoteActive) startLocalPreview()
+            if (previewEnabled && !remoteActive) startSharedPreviewIfReady()
         }, CAMERA_REOPEN_DELAY_MS)
     }
 
@@ -342,31 +389,36 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         activityResumed = false
-        stopLocalPreview()
+        stopSharedPreview()
         super.onPause()
     }
+
     override fun onResume() {
         super.onResume()
         activityResumed = true
-        if (!previewEnabled || recordingActive || remoteActive || !cameraId1Available) return
-
-        // If the view was created during onCreate, resume its GL thread now.
-        // If it was destroyed onPause, recreate it after the Activity is visible.
-        val existingPreview = cameraPreview
-        if (existingPreview != null) {
-            existingPreview.onResume()
-            statusView.text = "正在恢复 OpenGL 预览线程…"
-        } else {
-            mainHandler.postDelayed({ startLocalPreview() }, 250)
+        if (previewEnabled && !recordingActive && !remoteActive && cameraId1Available) {
+            ensurePreviewSurface()
+            startSharedPreviewIfReady()
         }
     }
+
     override fun onDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
-        stopLocalPreview()
+        stopSharedPreview()
+        previewSurfaceView?.holder?.removeCallback(previewHolderCallbackNoop)
+        previewSurfaceView = null
+        previewSurface = null
         runCatching { if (serviceBound) unbindService(serviceConnection) }
         runCatching { unregisterReceiver(serviceReceiver) }
         super.onDestroy()
     }
+
+    private val previewHolderCallbackNoop = object : SurfaceHolder.Callback {
+        override fun surfaceCreated(holder: SurfaceHolder) = Unit
+        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+        override fun surfaceDestroyed(holder: SurfaceHolder) = Unit
+    }
+
     override fun onRequestPermissionsResult(
         requestCode: Int, permissions: Array<out String>, grantResults: IntArray
     ) {

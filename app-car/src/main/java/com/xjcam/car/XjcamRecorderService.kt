@@ -12,6 +12,7 @@ import android.os.IBinder
 import android.os.Binder
 import android.os.Looper
 import android.os.Environment
+import android.view.Surface
 import org.json.JSONObject
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -49,6 +50,9 @@ class XjcamRecorderService : Service() {
     private var localRecordingPausedForRemote = false
     private var statusText = "准备中"
     private var segmentFile: File? = null
+    private var pendingPreviewSurface: Surface? = null
+    private var pendingPreviewWidth = 0
+    private var pendingPreviewHeight = 0
 
     private val rotateTask = object : Runnable {
         override fun run() {
@@ -63,6 +67,26 @@ class XjcamRecorderService : Service() {
     }
 
     inner class LocalBinder : Binder() {
+        fun startPreview(surface: Surface, width: Int, height: Int) {
+            if (!surface.isValid) throw IllegalArgumentException("预览 Surface 已失效")
+            val current = stream
+            if (current == null) {
+                pendingPreviewSurface = surface
+                pendingPreviewWidth = width
+                pendingPreviewHeight = height
+                updateStatus("显示窗口已就绪，等待共享视频管线初始化")
+                return
+            }
+            if (!current.isOnPreview) current.startPreview(surface, width, height)
+        }
+
+        fun stopPreview() {
+            pendingPreviewSurface = null
+            pendingPreviewWidth = 0
+            pendingPreviewHeight = 0
+            runCatching { if (stream?.isOnPreview == true) stream?.stopPreview() }
+        }
+
         fun stopRecording() = stopRecordingInternal()
     }
     private val localBinder = LocalBinder()
@@ -161,6 +185,7 @@ class XjcamRecorderService : Service() {
             }
             stream = newStream
             connectControlSocketIfConfigured(intent)
+            startPendingPreviewIfReady()
             if (startRecording) {
                 startRecordingInternal()
                 updateStatus("四画面合成录像管线已启动")
@@ -173,6 +198,23 @@ class XjcamRecorderService : Service() {
             stream = null
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
+        }
+    }
+
+    private fun startPendingPreviewIfReady() {
+        val surface = pendingPreviewSurface ?: return
+        val width = pendingPreviewWidth
+        val height = pendingPreviewHeight
+        pendingPreviewSurface = null
+        pendingPreviewWidth = 0
+        pendingPreviewHeight = 0
+        val current = stream ?: return
+        if (!surface.isValid || width <= 0 || height <= 0) return
+        runCatching {
+            if (!current.isOnPreview) current.startPreview(surface, width, height)
+            updateStatus("共享实时预览已启动")
+        }.onFailure {
+            updateStatus("启动共享实时预览失败：${it.javaClass.simpleName}: ${it.message}")
         }
     }
 
@@ -377,6 +419,7 @@ class XjcamRecorderService : Service() {
         runCatching { stream?.stopRecord() }
         runCatching { stream?.release() }
         stream = null
+        pendingPreviewSurface = null
         socket?.close(1000, "service_stopped")
         socket = null
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -387,6 +430,7 @@ class XjcamRecorderService : Service() {
         mainHandler.removeCallbacks(rotateTask)
         runCatching { stream?.release() }
         stream = null
+        pendingPreviewSurface = null
         socket?.close(1000, "service_destroyed")
         socket = null
         httpClient.dispatcher.executorService.shutdown()
