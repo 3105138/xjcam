@@ -20,7 +20,6 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import com.pedro.common.ConnectChecker
-import com.pedro.encoder.utils.gl.AspectRatioMode
 import com.pedro.encoder.input.sources.audio.NoAudioSource
 import com.pedro.library.base.recording.RecordController
 import com.pedro.library.rtmp.RtmpStream
@@ -164,7 +163,6 @@ class XjcamRecorderService : Service() {
                 stopSelf()
                 return
             }
-            newStream.getGlInterface().setAspectRatioMode(AspectRatioMode.NONE)
             stream = newStream
             connectControlSocketIfConfigured(intent)
             pendingPreviewSurfaceView?.let { pending ->
@@ -216,7 +214,6 @@ class XjcamRecorderService : Service() {
             return
         }
         runCatching {
-            current.getGlInterface().setAspectRatioMode(AspectRatioMode.NONE)
             current.startPreview(surfaceView)
             setPreviewViewportInternal(surfaceView.width, surfaceView.height)
             updateStatus("正在显示铺满右侧区域的 2×2 四画面预览")
@@ -230,7 +227,6 @@ class XjcamRecorderService : Service() {
         val current = stream ?: return
         runCatching {
             current.getGlInterface().setAspectRatioMode(AspectRatioMode.NONE)
-            current.getGlInterface().setPreviewResolution(width, height)
         }.onFailure { updateStatus("设置预览尺寸失败：" + it.message) }
     }
 
@@ -457,7 +453,7 @@ class XjcamRecorderService : Service() {
         private const val NOTIFICATION_ID = 3801
         private const val SEGMENT_LENGTH_MS = 5 * 60 * 1000L
         private const val VIDEO_WIDTH = 1280
-        private const val VIDEO_HEIGHT = 800
+        private const val VIDEO_HEIGHT = 720
         private const val VIDEO_BITRATE = 2_500_000
         private const val VIDEO_FPS = 25
     }
