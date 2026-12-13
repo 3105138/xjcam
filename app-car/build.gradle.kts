@@ -11,8 +11,8 @@ android {
         applicationId = "com.xjcam.car"
         minSdk = 26
         targetSdk = 34
-        versionCode = 5
-        versionName = "0.3.2-direct-preview"
+        versionCode = 6
+        versionName = "0.3.3-preview-lifecycle"
     }
 
     compileOptions {

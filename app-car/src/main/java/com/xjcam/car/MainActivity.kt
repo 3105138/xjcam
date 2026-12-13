@@ -36,6 +36,7 @@ class MainActivity : Activity() {
     private lateinit var previewToggleButton: Button
 
     private var cameraPreview: CameraStripPreviewView? = null
+    private var activityResumed = false
     private var lastReport: JSONObject? = null
     private var recorderBinder: XjcamRecorderService.LocalBinder? = null
     private var serviceBound = false
@@ -240,6 +241,12 @@ class MainActivity : Activity() {
         previewContainer.addView(view, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
         ))
+        // GLSurfaceView does not follow Activity lifecycle automatically.
+        // It must be explicitly resumed after it has been attached to the view tree.
+        if (activityResumed) {
+            view.onResume()
+            statusView.text = "OpenGL 预览线程已启动，正在等待 Camera ID 1 画面…"
+        }
         previewToggleButton.text = "停止预览"
     }
 
@@ -334,12 +341,22 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        activityResumed = false
         stopLocalPreview()
         super.onPause()
     }
     override fun onResume() {
         super.onResume()
-        if (previewEnabled && !recordingActive && !remoteActive && cameraId1Available) {
+        activityResumed = true
+        if (!previewEnabled || recordingActive || remoteActive || !cameraId1Available) return
+
+        // If the view was created during onCreate, resume its GL thread now.
+        // If it was destroyed onPause, recreate it after the Activity is visible.
+        val existingPreview = cameraPreview
+        if (existingPreview != null) {
+            existingPreview.onResume()
+            statusView.text = "正在恢复 OpenGL 预览线程…"
+        } else {
             mainHandler.postDelayed({ startLocalPreview() }, 250)
         }
     }
