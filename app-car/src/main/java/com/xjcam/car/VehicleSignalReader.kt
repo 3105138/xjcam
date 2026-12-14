@@ -48,81 +48,173 @@ internal class VehicleSignalReader(context: Context) {
 
     private fun connectLingShiRoute(): List<Any> {
         val all = mutableListOf<Any>()
+        val probes = mutableListOf<String>()
 
-        // 1. Root ECARX binder service.
-        val rootBinder = getServiceBinder("ecarxcar_service")
-        val carStub = Class.forName("ecarx.car.IECarXCar\$Stub")
-        val carProxy = callAsInterface(carStub, rootBinder)
-        all += carProxy
-
-        // 2. Invoke getCarService("car_signal") on IECarXCar.
-        val carSignal = invokeStringMethod(carProxy, "getCarService", "car_signal")
-            ?: throw IllegalStateException("已连接 ecarxcar_service，但 getCarService(\"car_signal\") 返回空")
-        all += carSignal
-
-        // 3. Convert returned Binder to IECarXCarProperty.
-        if (carSignal is IBinder) {
-            val propertyStub = Class.forName("ecarx.car.hardware.property.IECarXCarProperty\$Stub")
-            all += callAsInterface(propertyStub, carSignal)
+        fun probe(label: String, operation: () -> Any?): Any? {
+            return try {
+                val value = operation()
+                if (value == null) {
+                    probes += label + "=返回空"
+                } else {
+                    all += value
+                    probes += label + "=" + value.javaClass.name
+                }
+                value
+            } catch (error: Throwable) {
+                probes += label + "=" + rootCause(error)
+                null
+            }
         }
 
-        // SDK wrapper path also observed in LingShi.
-        val sdkCarClass = runCatching { Class.forName("ecarx.car.ECarXCar") }.getOrNull()
+        // LingShi catches a missing root Binder service and continues with
+        // its SDK/adapter routes. Do the same rather than aborting here.
+        val rootBinder = probe("ServiceManager(ecarxcar_service)") {
+            getServiceBinder("ecarxcar_service")
+        } as? IBinder
+
+        val carProxy = if (rootBinder != null) {
+            probe("IECarXCar.asInterface") {
+                val stub = Class.forName("ecarx.car.IECarXCar\$Stub")
+                callAsInterface(stub, rootBinder)
+            }
+        } else null
+
+        val carSignal = if (carProxy != null) {
+            probe("getCarService(car_signal)") {
+                invokeStringMethod(carProxy, "getCarService", "car_signal")
+            }
+        } else null
+
+        if (carSignal is IBinder) {
+            probe("IECarXCarProperty.asInterface") {
+                val stub = Class.forName("ecarx.car.hardware.property.IECarXCarProperty\$Stub")
+                callAsInterface(stub, carSignal)
+            }
+        }
+
+        // Try the ECarXCar SDK route even when ServiceManager does not expose
+        // ecarxcar_service to this application UID.
+        val sdkCarClass = try {
+            Class.forName("ecarx.car.ECarXCar")
+        } catch (error: Throwable) {
+            probes += "ECarXCar类=" + rootCause(error)
+            null
+        }
         if (sdkCarClass != null) {
             val createCar = allMethods(sdkCarClass).firstOrNull {
                 it.name == "createCar" && Modifier.isStatic(it.modifiers) &&
                     it.parameterTypes.size == 1 &&
                     Context::class.java.isAssignableFrom(it.parameterTypes[0])
             }
-            if (createCar != null) {
-                val sdkCar = runCatching { invoke(createCar, null, app) }.getOrNull()
+            if (createCar == null) {
+                probes += "ECarXCar.createCar(Context)=未找到"
+            } else {
+                val sdkCar = probe("ECarXCar.createCar(Context)") {
+                    invoke(createCar, null, app)
+                }
                 if (sdkCar != null) {
-                    all += sdkCar
                     for (serviceName in listOf("ecarx_property", "property", "car_property")) {
-                        runCatching { invokeStringMethod(sdkCar, "getCarManager", serviceName) }
-                            .getOrNull()?.let(all::add)
+                        probe("getCarManager(" + serviceName + ")") {
+                            invokeStringMethod(sdkCar, "getCarManager", serviceName)
+                        }
                     }
                 }
             }
         }
 
-        // LingShi creates this manager using Handler(Looper.getMainLooper()).
-        val managerClass = runCatching {
+        // This manager constructor is explicitly referenced in LingShi's DEX.
+        val managerClass = try {
             Class.forName("ecarx.car.hardware.property.ECarXCarPropertyManagerBase")
-        }.getOrNull()
-        if (managerClass != null) instantiateHandlerManager(managerClass)?.let(all::add)
+        } catch (error: Throwable) {
+            probes += "ECarXCarPropertyManagerBase类=" + rootCause(error)
+            null
+        }
+        if (managerClass != null) {
+            probe("ECarXCarPropertyManagerBase(Handler)") {
+                instantiateHandlerManager(managerClass)
+            }
+        }
 
-        // LingShi probes the ECARX CarSensor adapter as another source.
-        val sensorClass = runCatching {
+        // Keep the CarSensor adapter reachable even when the root Binder is
+        // not visible to a normal application.
+        val sensorClass = try {
             Class.forName("com.ecarx.xui.adaptapi.car.sensor.CarSensor")
-        }.getOrNull()
+        } catch (error: Throwable) {
+            probes += "CarSensor类=" + rootCause(error)
+            null
+        }
         if (sensorClass != null) {
             val createSensor = allMethods(sensorClass).firstOrNull {
                 it.name == "create" && Modifier.isStatic(it.modifiers) &&
                     it.parameterTypes.size == 1 &&
                     Context::class.java.isAssignableFrom(it.parameterTypes[0])
             }
-            if (createSensor != null) {
-                runCatching { invoke(createSensor, null, app) }.getOrNull()?.let(all::add)
+            if (createSensor == null) {
+                probes += "CarSensor.create(Context)=未找到"
+            } else {
+                probe("CarSensor.create(Context)") {
+                    invoke(createSensor, null, app)
+                }
             }
         }
+
+        val visibleServices = runCatching { listRelatedServices() }
+            .getOrElse { "枚举失败：" + rootCause(it) }
+        probes += "ServiceManager可见ECARX服务=" + visibleServices
 
         val unique = all.distinctBy { System.identityHashCode(it) }
         val available = unique.flatMap { target ->
             allMethods(target.javaClass)
-                .filter { it.name.contains("Gear", true) || it.name.contains("Door", true) }
-                .map { "${target.javaClass.simpleName}.${it.name}(${it.parameterTypes.joinToString { p -> p.simpleName }})" }
+                .filter {
+                    it.name.contains("Gear", true) ||
+                        it.name.contains("Door", true) ||
+                        it.name.contains("Property", true) ||
+                        it.name.contains("Signal", true) ||
+                        it.name.contains("Callback", true) ||
+                        it.name.contains("Listener", true) ||
+                        it.name.contains("Register", true)
+                }
+                .map {
+                    target.javaClass.name + "." + it.name + "(" +
+                        it.parameterTypes.joinToString { p -> p.simpleName } + ")"
+                }
         }.distinct()
-        lastDiagnostic = "ECARX服务链已连接：${unique.joinToString { it.javaClass.name }}"
+
+        lastDiagnostic = buildString {
+            append("ECARX入口探测：")
+            append(probes.joinToString("；"))
+            append("；实例：")
+            append(if (unique.isEmpty()) "无" else unique.joinToString { it.javaClass.name })
+            append("；相关方法：")
+            append(if (available.isEmpty()) "未发现挡位/车门/属性接口" else available.joinToString())
+        }
+
         if (unique.none { hasNoArgGetter(it, "getGearLvrIndcn") } ||
             unique.none { hasNoArgGetter(it, "getDoorDrvrSts") }
         ) {
-            throw IllegalStateException(
-                "$lastDiagnostic；未发现预期的无参数getter。" +
-                    if (available.isEmpty()) "" else "可见相关方法：${available.joinToString()}"
-            )
+            throw IllegalStateException(lastDiagnostic + "；未找到灵视所用的无参数挡位/主驾车门getter")
         }
         return unique
+    }
+
+    private fun rootCause(error: Throwable): String {
+        var current = error
+        val seen = HashSet<Throwable>()
+        while (current.cause != null && seen.add(current)) current = current.cause!!
+        return current.javaClass.simpleName + ": " + (current.message ?: "无详细信息")
+    }
+
+    private fun listRelatedServices(): String {
+        val managerClass = Class.forName("android.os.ServiceManager")
+        val method = allMethods(managerClass).firstOrNull {
+            it.name == "listServices" && Modifier.isStatic(it.modifiers) &&
+                it.parameterTypes.isEmpty()
+        } ?: return "listServices不可用"
+        val values = invoke(method, null) as? Array<*> ?: return "listServices返回空"
+        val related = values.filterIsInstance<String>().filter {
+            it.contains("ecarx", true) || it.contains("car_signal", true)
+        }
+        return if (related.isEmpty()) "未列出ECARX服务" else related.joinToString()
     }
 
     private fun getServiceBinder(name: String): IBinder {

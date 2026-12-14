@@ -21,7 +21,8 @@ internal object RecordingStorage {
         val total: Long,
         val free: Long,
         val used: Long,
-        val error: String? = null
+        val error: String? = null,
+        val notice: String? = null
     ) {
         val maxQuotaGb: Int get() = (total / GIB).coerceIn(1L, 2000L).toInt()
     }
@@ -127,21 +128,47 @@ internal object RecordingStorage {
         val volume = selected.volume
         val root = selected.root
         val label = runCatching { volume.getDescription(context) }.getOrDefault("U盘")
-        val directory = File(root, "XJCam")
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
-            return Snapshot(
-                label, root, null, volume.uuid, root.totalSpace, root.usableSpace,
-                if (directory.isDirectory) recordingBytes(directory) else 0L,
-                "尚未授予所有文件访问权限，无法写入U盘根目录。根目录=${root.absolutePath}，UUID=${volume.uuid ?: "null"}"
-            )
+        // MANAGE_EXTERNAL_STORAGE does not override this head unit's read-only
+        // mount policy for the removable-volume root. Use /XJCam only when it
+        // is genuinely writable; otherwise use this USB volume's app-specific
+        // external-files directory, which Android grants to this package.
+        val rootDirectory = File(root, "XJCam")
+        var directory = rootDirectory
+        var error: String? = null
+        var notice: String? = null
+
+        val rootError = when {
+            rootDirectory.isDirectory && rootDirectory.canWrite() -> null
+            root.canWrite() -> ensureDirectory(rootDirectory, create, true, volume.uuid)
+            else -> "U盘根目录对当前应用只读：" + root.absolutePath
         }
 
-        val error = ensureDirectory(directory, create, true, volume.uuid)
+        if (rootError != null) {
+            val appBase = selected.appPath
+            if (appBase != null) {
+                val appDirectory = File(appBase, "XJCam")
+                val appError = ensureDirectory(appDirectory, create, true, volume.uuid)
+                if (appError == null) {
+                    directory = appDirectory
+                    notice = "U盘根目录不可写，已自动改用此U盘的应用专属目录；录像仍保存在U盘。"
+                } else {
+                    error = rootError + "；应用专属目录备用路径也失败：" + appError
+                }
+            } else {
+                error = rootError + "；系统未返回此U盘的应用专属可写目录。"
+            }
+        }
+
+        if (error == null && !directory.isDirectory) {
+            error = ensureDirectory(directory, create, true, volume.uuid)
+        }
+
         return Snapshot(
             label, root, if (error == null) directory else null,
             volume.uuid, root.totalSpace, root.usableSpace,
-            if (directory.isDirectory) recordingBytes(directory) else 0L, error
+            if (directory.isDirectory) recordingBytes(directory) else 0L,
+            error, notice
         )
     }
 

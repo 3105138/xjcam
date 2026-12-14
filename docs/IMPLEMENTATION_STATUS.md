@@ -39,3 +39,10 @@ All defaults are tunable after the first real-device test. The app should not be
 - The settings screen displays USB total/free capacity and an adjustable GB quota. When the quota or free space is reached, the oldest unlocked XJCam recording segments are deleted; unrelated files and locked recordings are excluded.
 - Automatic recording follows the ECARX call order observed in LingShi V3.0.38: ServiceManager.getService(ecarxcar_service) → IECarXCar.Stub.asInterface → getCarService(car_signal) → IECarXCarProperty.Stub.asInterface, and probes ECarXCarPropertyManagerBase, ECarXCar SDK wrappers and CarSensor. XJCam no longer falls back to Android CarProperty DOOR_POS, which caused the CONTROL_CAR_DOORS denial.
 - Vehicle-property access is optional and must be verified on the actual head unit. The driver-door property is commonly protected by a signature/privileged permission; when either vehicle signal cannot be read, auto recording stays idle rather than guessing.
+
+
+## 0.4.1 diagnostic corrections
+
+- The head unit reported that MANAGE_EXTERNAL_STORAGE was granted while the removable-volume root remained non-writable. USB recording now tries the visible root only when it is actually writable; otherwise it creates XJCam in the selected volume's app-specific external-files directory. This remains on the USB volume and does not pretend that all-files access overrides the vendor mount policy.
+- ECARX root-service lookup no longer aborts initialization when ecarxcar_service is unavailable to the application UID. The code continues with the ECarXCar SDK, ECarXCarPropertyManagerBase and CarSensor paths observed in LingShi, then reports each probe result, visible related service names and available gear/door/property methods.
+- Neither USB recording nor ECARX automatic recording is considered proven until confirmed on the target head unit.

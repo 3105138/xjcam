@@ -54,10 +54,10 @@ class SettingsActivity : Activity() {
 
         root.addView(title("录像保存位置"))
         root.addView(button("内部存储（软件文件夹）") { selectStorage(STORAGE_INTERNAL) }, matchParams())
-        root.addView(button("外部存储（U盘根目录）") { selectStorage(STORAGE_USB) }, matchParams())
+        root.addView(button("外部存储（U盘）") { selectStorage(STORAGE_USB) }, matchParams())
         pathText = bodyText()
         root.addView(pathText, matchParams())
-        accessButton = button("授予U盘根目录写入权限") { requestAllFilesAccess() }
+        accessButton = button("授予所有文件访问权限") { requestAllFilesAccess() }
         root.addView(accessButton, matchParams())
 
         root.addView(title("录像分片时长"))
@@ -160,7 +160,8 @@ class SettingsActivity : Activity() {
         accessButton.visibility = if (usb && Build.VERSION.SDK_INT >= 30 &&
             !Environment.isExternalStorageManager()) View.VISIBLE else View.GONE
         pathText.text = if (snapshot.error == null) {
-            "当前选择：${snapshot.label}\n保存目录：${snapshot.directory?.absolutePath ?: "不可用"}"
+            "当前选择：${snapshot.label}\n保存目录：${snapshot.directory?.absolutePath ?: "不可用"}" +
+                (snapshot.notice?.let { "\n说明：$it" } ?: "")
         } else "当前选择：${snapshot.label}\n${snapshot.error}"
 
         if (snapshot.total > 0L) {
