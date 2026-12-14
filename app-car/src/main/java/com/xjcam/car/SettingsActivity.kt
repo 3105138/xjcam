@@ -132,7 +132,7 @@ class SettingsActivity : Activity() {
         }
         root.addView(autoStatusText, matchParams())
         root.addView(TextView(this).apply {
-            text = "优先读取ECARX car_signal接口（getGearLvrIndcn、getDoorDrvrSts），Android Automotive标准接口作为备用。"
+            text = "按灵视的ECARX调用顺序连接：ecarxcar_service → IECarXCar → getCarService(car_signal) → IECarXCarProperty；不再调用要求CONTROL_CAR_DOORS权限的Android车门属性接口。"
             textSize = 11f
             setTextColor(0xFF9BA7B0.toInt())
             setPadding(0, dp(4), 0, dp(18))

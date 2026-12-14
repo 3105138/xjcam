@@ -8,114 +8,240 @@ import android.os.storage.StorageVolume
 import java.io.File
 import java.util.Locale
 
+/** USB volume discovery mirrors LingShi's StorageManager + UUID mapping. */
 internal object RecordingStorage {
     const val GIB = 1024L * 1024L * 1024L
     private val segmentName = Regex("\\d{8}_\\d{6}_panoramic\\.mp4")
+
     data class Snapshot(
-        val label: String, val root: File?, val directory: File?, val uuid: String?,
-        val total: Long, val free: Long, val used: Long, val error: String? = null
+        val label: String,
+        val root: File?,
+        val directory: File?,
+        val uuid: String?,
+        val total: Long,
+        val free: Long,
+        val used: Long,
+        val error: String? = null
     ) {
         val maxQuotaGb: Int get() = (total / GIB).coerceIn(1L, 2000L).toInt()
     }
+
     data class QuotaResult(val success: Boolean, val deleted: Int, val reason: String? = null)
+
+    private data class VolumeMapping(
+        val volume: StorageVolume,
+        val root: File,
+        val appPath: File?
+    )
 
     fun inspect(context: Context, usb: Boolean, create: Boolean): Snapshot =
         if (usb) inspectUsb(context, create) else inspectInternal(context, create)
 
     private fun inspectInternal(context: Context, create: Boolean): Snapshot {
-        val root = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: File(context.filesDir, "Movies")
-        val dir = File(root, "XJCam")
-        val error = ensureDirectory(dir, create)
-        return Snapshot("内部存储", root, if (error == null) dir else null, null,
-            root.totalSpace, root.usableSpace, if (dir.isDirectory) recordingBytes(dir) else 0L, error)
+        val base = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES)
+            ?: File(context.filesDir, "Movies")
+        val directory = File(base, "XJCam")
+        val error = ensureDirectory(directory, create, false, null)
+        return Snapshot(
+            "内部存储", base, if (error == null) directory else null, null,
+            base.totalSpace, base.usableSpace,
+            if (directory.isDirectory) recordingBytes(directory) else 0L, error
+        )
     }
 
     private fun inspectUsb(context: Context, create: Boolean): Snapshot {
-        val manager = context.getSystemService(StorageManager::class.java)
-            ?: return Snapshot("U盘", null, null, null, 0, 0, 0, "StorageManager不可用")
-        val volumes = runCatching { manager.storageVolumes }.getOrNull().orEmpty()
-        val wanted = context.getSharedPreferences(SettingsActivity.PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(SettingsActivity.KEY_USB_UUID, null)
-        val mounted = volumes.filter { v -> runCatching {
-            v.isRemovable && !v.isPrimary && v.state.equals(Environment.MEDIA_MOUNTED, true)
-        }.getOrDefault(false) }
-        val volume = mounted.firstOrNull { it.uuid == wanted } ?: mounted.firstOrNull()
-            ?: return Snapshot("U盘", null, null, null, 0, 0, 0, "未检测到已挂载的U盘")
-        val root = getRoot(context, manager, volume)
-            ?: return Snapshot("U盘", null, null, volume.uuid, 0, 0, 0, "无法取得U盘根目录")
-        val label = runCatching { volume.getDescription(context) }.getOrDefault("U盘")
-        val dir = File(root, "XJCam")
-        if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
-            return Snapshot(label, root, null, volume.uuid, root.totalSpace, root.usableSpace,
-                if (dir.isDirectory) recordingBytes(dir) else 0L,
-                "需要授予所有文件访问权限，才能直接写入U盘根目录 /XJCam")
-        }
-        val error = ensureDirectory(dir, create)
-        return Snapshot(label, root, if (error == null) dir else null, volume.uuid,
-            root.totalSpace, root.usableSpace, if (dir.isDirectory) recordingBytes(dir) else 0L, error)
-    }
+        val storageManager = context.getSystemService(StorageManager::class.java)
+            ?: return Snapshot("U盘", null, null, null, 0L, 0L, 0L, "车机没有提供 StorageManager")
 
-    private fun getRoot(context: Context, manager: StorageManager, volume: StorageVolume): File? {
-        if (Build.VERSION.SDK_INT >= 30) {
-            runCatching { volume.directory }.getOrNull()?.let { return it }
+        val volumes = runCatching { storageManager.storageVolumes }.getOrElse {
+            return Snapshot("U盘", null, null, null, 0L, 0L, 0L,
+                "读取 StorageManager 卷列表失败：${it.message}")
         }
-        val candidates = runCatching { context.getExternalFilesDirs(null).orEmpty() }.getOrDefault(emptyArray())
-        for (candidate in candidates) {
-            if (candidate == null) continue
-            val same = runCatching {
-                manager.getStorageVolume(candidate)?.uuid == volume.uuid && Environment.isExternalStorageRemovable(candidate)
+
+        // Match app-specific paths to their owning StorageVolume by UUID.
+        val appPaths = runCatching { context.getExternalFilesDirs(null).filterNotNull() }
+            .getOrElse {
+                return Snapshot("U盘", null, null, null, 0L, 0L, 0L,
+                    "读取外部存储目录列表失败：${it.message}")
+            }
+
+        val mountedNonPrimary = volumes.filter { volume ->
+            runCatching {
+                volume.state.equals(Environment.MEDIA_MOUNTED, ignoreCase = true) &&
+                    !volume.isPrimary
             }.getOrDefault(false)
-            if (same) return rootFromAppPath(candidate)
         }
-        return candidates.firstOrNull { it != null &&
-            runCatching { Environment.isExternalStorageRemovable(it) && Environment.getExternalStorageState(it) == Environment.MEDIA_MOUNTED }
-                .getOrDefault(false)
-        }?.let { rootFromAppPath(it) }
+
+        if (mountedNonPrimary.isEmpty()) {
+            val states = volumes.joinToString { volume ->
+                "uuid=${volume.uuid ?: "null"}, state=${volume.state}, primary=${runCatching { volume.isPrimary }.getOrDefault(false)}"
+            }
+            return Snapshot("U盘", null, null, null, 0L, 0L, 0L,
+                "没有检测到已挂载的非主存储卷。StorageVolume：${states}")
+        }
+
+        val mappings = mutableListOf<VolumeMapping>()
+        for (appPath in appPaths) {
+            val owningVolume = runCatching { storageManager.getStorageVolume(appPath) }.getOrNull() ?: continue
+            val mounted = mountedNonPrimary.firstOrNull { candidate ->
+                when {
+                    candidate.uuid != null && owningVolume.uuid != null ->
+                        candidate.uuid == owningVolume.uuid
+                    else -> candidate == owningVolume
+                }
+            } ?: continue
+            val root = volumeRoot(mounted, appPath) ?: continue
+            if (mappings.none {
+                    it.volume.uuid == mounted.uuid && it.root.absolutePath == root.absolutePath
+                }) {
+                mappings += VolumeMapping(mounted, root, appPath)
+            }
+        }
+
+        // Vendor builds sometimes expose StorageVolume.getDirectory() but no
+        // app-specific-path mapping. Try the mounted volume's own root.
+        if (mappings.isEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            for (volume in mountedNonPrimary) {
+                val root = runCatching { volume.directory }.getOrNull() ?: continue
+                if (root.exists() && root.isDirectory) {
+                    mappings += VolumeMapping(volume, root, null)
+                }
+            }
+        }
+
+        if (mappings.isEmpty()) {
+            val details = mountedNonPrimary.joinToString {
+                "uuid=${it.uuid ?: "null"}, state=${it.state}, desc=${runCatching { it.getDescription(context) }.getOrDefault("?")}"
+            }
+            return Snapshot("U盘", null, null, null, 0L, 0L, 0L,
+                "检测到外部卷，但不能映射到根目录。${details}")
+        }
+
+        val prefs = context.getSharedPreferences(SettingsActivity.PREFS_NAME, Context.MODE_PRIVATE)
+        val savedUuid = prefs.getString(SettingsActivity.KEY_USB_UUID, null)
+        val selected = mappings.firstOrNull { it.volume.uuid == savedUuid } ?: mappings.first()
+        selected.volume.uuid?.let {
+            prefs.edit().putString(SettingsActivity.KEY_USB_UUID, it).apply()
+        }
+
+        val volume = selected.volume
+        val root = selected.root
+        val label = runCatching { volume.getDescription(context) }.getOrDefault("U盘")
+        val directory = File(root, "XJCam")
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
+            return Snapshot(
+                label, root, null, volume.uuid, root.totalSpace, root.usableSpace,
+                if (directory.isDirectory) recordingBytes(directory) else 0L,
+                "尚未授予所有文件访问权限，无法写入U盘根目录。根目录=${root.absolutePath}，UUID=${volume.uuid ?: "null"}"
+            )
+        }
+
+        val error = ensureDirectory(directory, create, true, volume.uuid)
+        return Snapshot(
+            label, root, if (error == null) directory else null,
+            volume.uuid, root.totalSpace, root.usableSpace,
+            if (directory.isDirectory) recordingBytes(directory) else 0L, error
+        )
     }
 
-    private fun rootFromAppPath(file: File): File? {
-        val path = file.absolutePath
-        val index = path.indexOf("/Android/data/")
-        if (index > 0) return File(path.substring(0, index))
-        return file.parentFile?.parentFile?.parentFile?.parentFile
+    private fun volumeRoot(volume: StorageVolume, appPath: File): File? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { volume.directory }.getOrNull()?.let { root ->
+                if (root.exists() && root.isDirectory) return root
+            }
+        }
+        return rootFromAppSpecificPath(appPath)
     }
 
-    private fun ensureDirectory(dir: File, create: Boolean): String? {
-        if (dir.exists()) {
-            if (!dir.isDirectory) return "根目录中的XJCam已存在，但不是文件夹"
-            if (!dir.canWrite()) return "XJCam文件夹不可写"
+    private fun rootFromAppSpecificPath(appPath: File): File? {
+        val path = appPath.absolutePath
+        val dataMarker = path.indexOf("/Android/data/")
+        if (dataMarker > 0) return File(path.substring(0, dataMarker))
+        val obbMarker = path.indexOf("/Android/obb/")
+        if (obbMarker > 0) return File(path.substring(0, obbMarker))
+        return null
+    }
+
+    private fun ensureDirectory(directory: File, create: Boolean, usb: Boolean, uuid: String?): String? {
+        val root = directory.parentFile
+        val accessGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
+            Environment.isExternalStorageManager()
+
+        if (root == null || !root.exists() || !root.isDirectory) {
+            return "存储根目录无效：${root?.absolutePath ?: "null"}；UUID=${uuid ?: "内部"}"
+        }
+        if (directory.exists()) {
+            if (!directory.isDirectory) return "目标路径已存在但不是文件夹：${directory.absolutePath}"
+            if (!directory.canWrite()) {
+                return "XJCam文件夹已存在但当前应用不可写：目标=${directory.absolutePath}；" +
+                    "根目录可写=${root.canWrite()}；所有文件访问=${accessGranted}；UUID=${uuid ?: "内部"}"
+            }
             return null
         }
-        if (!create) return "XJCam文件夹尚不存在"
-        return if (dir.mkdir()) null else "无法创建根目录下的XJCam文件夹"
+        if (!create) return "XJCam文件夹尚不存在：${directory.absolutePath}"
+
+        val created = runCatching { directory.mkdirs() }.getOrElse {
+            return "创建XJCam目录发生异常：${it.javaClass.simpleName}: ${it.message}；" +
+                "目标=${directory.absolutePath}；根目录可写=${root.canWrite()}；" +
+                "所有文件访问=${accessGranted}；UUID=${uuid ?: "内部"}"
+        }
+        if (!created && !(directory.exists() && directory.isDirectory)) {
+            return "无法创建XJCam文件夹；目标=${directory.absolutePath}；" +
+                "根目录存在=${root.exists()}；根目录可写=${root.canWrite()}；" +
+                "所有文件访问=${accessGranted}；USB=${usb}；UUID=${uuid ?: "内部"}；" +
+                "请检查车机是否实际授予此U盘卷写权限"
+        }
+        if (!directory.isDirectory || !directory.canWrite()) {
+            return "XJCam目录已创建但不可写：${directory.absolutePath}；UUID=${uuid ?: "内部"}"
+        }
+        return null
     }
 
-    fun makeRoom(dir: File, quotaBytes: Long, neededBytes: Long, protected: File? = null,
-                 minimumFree: Long = 96L * 1024L * 1024L): QuotaResult {
-        val files = recordingFiles(dir)
+    fun makeRoom(
+        directory: File,
+        quotaBytes: Long,
+        neededBytes: Long,
+        protected: File? = null,
+        minimumFree: Long = 96L * 1024L * 1024L
+    ): QuotaResult {
+        val files = recordingFiles(directory)
         var used = files.sumOf { it.length() }
         var deleted = 0
         val protectedPath = protected?.absolutePath
         val candidates = files.filter { it.absolutePath != protectedPath && !isLocked(it) }
             .sortedBy { it.name }.toMutableList()
-        fun enough() = used + neededBytes <= quotaBytes && dir.usableSpace >= neededBytes + minimumFree
+
+        fun enough(): Boolean =
+            used + neededBytes <= quotaBytes &&
+                directory.usableSpace >= neededBytes + minimumFree
+
         while (!enough() && candidates.isNotEmpty()) {
-            val old = candidates.removeAt(0)
-            val size = old.length()
-            if (old.delete()) {
+            val oldest = candidates.removeAt(0)
+            val size = oldest.length()
+            if (oldest.delete()) {
                 used = (used - size).coerceAtLeast(0L)
                 deleted++
             }
         }
-        return QuotaResult(enough(), deleted,
-            if (enough()) null else "录像上限或U盘剩余空间不足，没有可删除的旧录像")
+        return QuotaResult(
+            enough(), deleted,
+            if (enough()) null else "录像上限或U盘剩余空间不足，没有可删除的旧录像"
+        )
     }
 
-    fun recordingBytes(dir: File): Long = recordingFiles(dir).sumOf { it.length() }
-    private fun recordingFiles(dir: File) = dir.listFiles()?.filter { it.isFile && segmentName.matches(it.name) }.orEmpty()
+    fun recordingBytes(directory: File): Long =
+        recordingFiles(directory).sumOf { it.length() }
+
+    private fun recordingFiles(directory: File): List<File> =
+        directory.listFiles()?.filter { it.isFile && segmentName.matches(it.name) }.orEmpty()
+
     private fun isLocked(file: File): Boolean {
         val name = file.name.lowercase(Locale.ROOT)
-        return name.contains("_locked") || name.endsWith(".locked") || File(file.parentFile, file.name + ".lock").exists()
+        return name.contains("_locked") || name.endsWith(".locked") ||
+            File(file.parentFile, file.name + ".lock").exists()
     }
-    fun format(bytes: Long): String = String.format(Locale.US, "%.1f GB", bytes.toDouble() / GIB)
+
+    fun format(bytes: Long): String =
+        String.format(Locale.US, "%.1f GB", bytes.toDouble() / GIB)
 }

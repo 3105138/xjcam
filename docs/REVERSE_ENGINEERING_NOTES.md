@@ -50,3 +50,13 @@ Do not treat inferred method/class names as a complete API contract. Do not reus
 - DEX strings include getGearLvrIndcn (gear lever) and getDoorDrvrSts (driver door). It also refers to APVP/AOSP/VHAL property catalog sources.
 - The APK declares MANAGE_EXTERNAL_STORAGE and uses StorageManager/StorageVolume methods to enumerate mounted removable volumes and read UUID, total and usable bytes. Its settings strings indicate an external quota GB and deletion of oldest ordinary recordings while preserving locked recordings.
 - XJCam tries ECARX first and Android CarProperty second. Unknown numeric ECARX gear enums are not guessed; the on-device status exposes raw values/errors for confirmation. Head-unit runtime permission and signature access remain to be verified.
+
+
+## Exact service routing correction from LingShi V3.0.38
+
+- AIDL root lookup is ServiceManager.getService("ecarxcar_service"), not getService("car_signal").
+- The root binder is adapted with ecarx.car.IECarXCar$Stub.asInterface(IBinder).
+- LingShi enumerates methods on that proxy and invokes getCarService("car_signal"). The returned binder is adapted with ecarx.car.hardware.property.IECarXCarProperty$Stub.asInterface(IBinder).
+- It also constructs ECarXCarPropertyManagerBase with Handler(Looper.getMainLooper()), probes ECarXCar.createCar(Context)/getCarManager(), and CarSensor.create(Context).
+- Previous XJCam 0.3.9 incorrectly requested a service literally named car_signal, then fell back to Android CarProperty DOOR_POS. This did not match LingShi and surfaced CONTROL_CAR_DOORS. 0.4.0 removes that fallback and those two permission declarations; it reports ECARX connection/AIDL/getter failures separately.
+- USB storage discovery now maps mounted non-primary volumes using StorageManager.getExternalFilesDirs/getStorageVolume(File), UUID persistence, and StorageVolume.getDirectory() or an app-specific path fallback. Root folder creation uses mkdirs() and reports path/UUID/write-access diagnostics.

@@ -8,9 +8,18 @@ import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Modifier
 import java.util.Locale
 
-/** ECARX car_signal first, Android Automotive VHAL second. */
+/**
+ * ECARX vehicle source follows LingShi V3.0.38:
+ * ServiceManager("ecarxcar_service") -> IECarXCar.Stub.asInterface()
+ * -> getCarService("car_signal") -> IECarXCarProperty.Stub.asInterface().
+ *
+ * This does not fall back to Android CarProperty DOOR_POS, which caused the
+ * CONTROL_CAR_DOORS denial on this head unit.
+ */
 internal class VehicleSignalReader(context: Context) {
     private val app = context.applicationContext
+    private var targets: List<Any>? = null
+    private var lastDiagnostic = "ECARX service has not been connected"
 
     data class VehicleState(
         val inPark: Boolean,
@@ -20,225 +29,228 @@ internal class VehicleSignalReader(context: Context) {
         val source: String
     )
 
+    @Synchronized
     fun readState(): VehicleState {
-        val ecarx = runCatching { readEcarx() }
-        if (ecarx.isSuccess) return ecarx.getOrThrow()
-        val standard = runCatching { readAndroidCar() }
-        if (standard.isSuccess) return standard.getOrThrow()
-        throw IllegalStateException(
-            "ECARX car_signal失败[§{ecarx.exceptionOrNull()?.message}]；Android CarProperty失败[§{standard.exceptionOrNull()?.message}]",
-            standard.exceptionOrNull()
-        )
+        val connected = targets ?: connectLingShiRoute().also { targets = it }
+        val gear = readZeroArgGetter(connected, "getGearLvrIndcn")
+            ?: throw IllegalStateException("$lastDiagnostic；未找到 getGearLvrIndcn()")
+        val door = readZeroArgGetter(connected, "getDoorDrvrSts")
+            ?: throw IllegalStateException("$lastDiagnostic；未找到 getDoorDrvrSts()")
+
+        val gearRaw = stringify(gear)
+        val doorRaw = stringify(door)
+        val parked = parsePark(gear)
+            ?: throw IllegalStateException("ECARX getGearLvrIndcn 返回无法识别的挡位：$gearRaw")
+        val doorOpen = parseDoor(door)
+            ?: throw IllegalStateException("ECARX getDoorDrvrSts 返回无法识别的主驾车门状态：$doorRaw")
+        return VehicleState(parked, doorOpen, gearRaw, doorRaw, "ECARX car_signal")
     }
 
-    private fun readEcarx(): VehicleState {
-        val binder = getBinder("car_signal")
-        val stub = Class.forName("ecarx.car.hardware.property.IECarXCarProperty\$Stub")
-        val asInterface = stub.methods.firstOrNull {
-            it.name == "asInterface" && Modifier.isStatic(it.modifiers) &&
-                it.parameterTypes.size == 1 && IBinder::class.java.isAssignableFrom(it.parameterTypes[0])
-        } ?: throw IllegalStateException("找不到IECarXCarProperty.Stub.asInterface")
-        val proxy = invoke { asInterface.invoke(null, binder) }
-            ?: throw IllegalStateException("car_signal AIDL代理为空")
+    private fun connectLingShiRoute(): List<Any> {
+        val all = mutableListOf<Any>()
 
-        val targets = mutableListOf<Any>(proxy, binder)
-        val carClass = runCatching { Class.forName("ecarx.car.ECarXCar") }.getOrNull()
-        if (carClass != null) {
-            allMethods(carClass).filter { it.name == "createCar" && Modifier.isStatic(it.modifiers) }
-                .forEach { callDefaults(it, null, null)?.let(targets::add) }
+        // 1. Root ECARX binder service.
+        val rootBinder = getServiceBinder("ecarxcar_service")
+        val carStub = Class.forName("ecarx.car.IECarXCar\$Stub")
+        val carProxy = callAsInterface(carStub, rootBinder)
+        all += carProxy
+
+        // 2. Invoke getCarService("car_signal") on IECarXCar.
+        val carSignal = invokeStringMethod(carProxy, "getCarService", "car_signal")
+            ?: throw IllegalStateException("已连接 ecarxcar_service，但 getCarService(\"car_signal\") 返回空")
+        all += carSignal
+
+        // 3. Convert returned Binder to IECarXCarProperty.
+        if (carSignal is IBinder) {
+            val propertyStub = Class.forName("ecarx.car.hardware.property.IECarXCarProperty\$Stub")
+            all += callAsInterface(propertyStub, carSignal)
         }
 
-        val expanded = targets.toMutableList()
-        for (target in targets) {
-            for (method in allMethods(target.javaClass)) {
-                if (method.name == "getCarService" && method.parameterTypes.isEmpty()) {
-                    invoke { method.invoke(target) }?.let(expanded::add)
-                }
-                if (method.name == "getCarManager" &&
-                    method.parameterTypes.contentEquals(arrayOf(String::class.java))
-                ) {
-                    listOf("ecarx_property", "property", "car_property").forEach { key ->
-                        invoke { method.invoke(target, key) }?.let(expanded::add)
+        // SDK wrapper path also observed in LingShi.
+        val sdkCarClass = runCatching { Class.forName("ecarx.car.ECarXCar") }.getOrNull()
+        if (sdkCarClass != null) {
+            val createCar = allMethods(sdkCarClass).firstOrNull {
+                it.name == "createCar" && Modifier.isStatic(it.modifiers) &&
+                    it.parameterTypes.size == 1 &&
+                    Context::class.java.isAssignableFrom(it.parameterTypes[0])
+            }
+            if (createCar != null) {
+                val sdkCar = runCatching { invoke(createCar, null, app) }.getOrNull()
+                if (sdkCar != null) {
+                    all += sdkCar
+                    for (serviceName in listOf("ecarx_property", "property", "car_property")) {
+                        runCatching { invokeStringMethod(sdkCar, "getCarManager", serviceName) }
+                            .getOrNull()?.let(all::add)
                     }
                 }
             }
         }
-        runCatching { Class.forName("ecarx.car.hardware.property.ECarXCarPropertyManagerBase") }
-            .getOrNull()?.let { managerClass ->
-                construct(managerClass, expanded)?.let(expanded::add)
-            }
 
-        val gear = readNamed(expanded, "getGearLvrIndcn")
-            ?: throw IllegalStateException("ECARX对象没有getGearLvrIndcn")
-        val door = readNamed(expanded, "getDoorDrvrSts")
-            ?: throw IllegalStateException("ECARX对象没有getDoorDrvrSts")
-        val gearRaw = gear.toString()
-        val doorRaw = door.toString()
-        val parked = isPark(gear) ?: throw IllegalStateException("挡位值无法判定P挡：$gearRaw")
-        val open = isDoorOpen(door) ?: throw IllegalStateException("主驾门值无法判定开关：$doorRaw")
-        return VehicleState(parked, open, gearRaw, doorRaw, "ECARX car_signal")
+        // LingShi creates this manager using Handler(Looper.getMainLooper()).
+        val managerClass = runCatching {
+            Class.forName("ecarx.car.hardware.property.ECarXCarPropertyManagerBase")
+        }.getOrNull()
+        if (managerClass != null) instantiateHandlerManager(managerClass)?.let(all::add)
+
+        // LingShi probes the ECARX CarSensor adapter as another source.
+        val sensorClass = runCatching {
+            Class.forName("com.ecarx.xui.adaptapi.car.sensor.CarSensor")
+        }.getOrNull()
+        if (sensorClass != null) {
+            val createSensor = allMethods(sensorClass).firstOrNull {
+                it.name == "create" && Modifier.isStatic(it.modifiers) &&
+                    it.parameterTypes.size == 1 &&
+                    Context::class.java.isAssignableFrom(it.parameterTypes[0])
+            }
+            if (createSensor != null) {
+                runCatching { invoke(createSensor, null, app) }.getOrNull()?.let(all::add)
+            }
+        }
+
+        val unique = all.distinctBy { System.identityHashCode(it) }
+        val available = unique.flatMap { target ->
+            allMethods(target.javaClass)
+                .filter { it.name.contains("Gear", true) || it.name.contains("Door", true) }
+                .map { "${target.javaClass.simpleName}.${it.name}(${it.parameterTypes.joinToString { p -> p.simpleName }})" }
+        }.distinct()
+        lastDiagnostic = "ECARX服务链已连接：${unique.joinToString { it.javaClass.name }}"
+        if (unique.none { hasNoArgGetter(it, "getGearLvrIndcn") } ||
+            unique.none { hasNoArgGetter(it, "getDoorDrvrSts") }
+        ) {
+            throw IllegalStateException(
+                "$lastDiagnostic；未发现预期的无参数getter。" +
+                    if (available.isEmpty()) "" else "可见相关方法：${available.joinToString()}"
+            )
+        }
+        return unique
     }
 
-    private fun getBinder(name: String): IBinder {
-        val manager = Class.forName("android.os.ServiceManager")
-        val method = manager.declaredMethods.firstOrNull {
+    private fun getServiceBinder(name: String): IBinder {
+        val managerClass = Class.forName("android.os.ServiceManager")
+        val getService = allMethods(managerClass).firstOrNull {
             it.name == "getService" && Modifier.isStatic(it.modifiers) &&
                 it.parameterTypes.contentEquals(arrayOf(String::class.java))
-        } ?: throw IllegalStateException("ServiceManager.getService不可用")
-        return invoke { method.invoke(null, name) } as? IBinder
-            ?: throw IllegalStateException("系统没有注册car_signal服务")
+        } ?: throw IllegalStateException("找不到 ServiceManager.getService(String)")
+        return invoke(getService, null, name) as? IBinder
+            ?: throw IllegalStateException("系统未注册根服务：$name")
     }
 
-    private fun readNamed(targets: List<Any>, name: String): Any? {
-        for (target in targets.distinctBy { System.identityHashCode(it) }) {
-            for (method in allMethods(target.javaClass).filter { it.name == name }) {
-                callDefaults(method, target, name)?.let { return unwrap(it) }
+    private fun callAsInterface(stub: Class<*>, binder: IBinder): Any {
+        val method = allMethods(stub).firstOrNull {
+            it.name == "asInterface" && Modifier.isStatic(it.modifiers) &&
+                it.parameterTypes.size == 1 &&
+                IBinder::class.java.isAssignableFrom(it.parameterTypes[0])
+        } ?: throw IllegalStateException("${stub.name} 不包含 asInterface(IBinder)")
+        return invoke(method, null, binder)
+            ?: throw IllegalStateException("${stub.name}.asInterface() 返回空")
+    }
+
+    private fun invokeStringMethod(target: Any, name: String, value: String): Any? {
+        val method = allMethods(target.javaClass).firstOrNull {
+            it.name == name && it.parameterTypes.contentEquals(arrayOf(String::class.java))
+        } ?: throw IllegalStateException("${target.javaClass.name} 不包含 $name(String)")
+        return invoke(method, target, value)
+    }
+
+    private fun instantiateHandlerManager(type: Class<*>): Any? {
+        val handler = Handler(Looper.getMainLooper())
+        for (constructor in type.constructors.sortedBy { it.parameterTypes.size }) {
+            val params = constructor.parameterTypes
+            val args: Array<Any?> = when {
+                params.isEmpty() -> emptyArray()
+                params.size == 1 && params[0].isAssignableFrom(Handler::class.java) -> arrayOf(handler)
+                else -> continue
             }
-        }
-        val key = if (name == "getGearLvrIndcn") "GearLvrIndcn" else "DoorDrvrSts"
-        val generic = setOf("getProperty", "getIntProperty", "getStringProperty", "getValue", "getSignal")
-        for (target in targets.distinctBy { System.identityHashCode(it) }) {
-            for (method in allMethods(target.javaClass).filter { it.name in generic }) {
-                callDefaults(method, target, key)?.let { return unwrap(it) }
-            }
+            val manager = runCatching { constructor.newInstance(*args) }.getOrNull()
+            if (manager != null) return manager
         }
         return null
     }
 
-    private fun callDefaults(method: java.lang.reflect.Method, receiver: Any?, key: String?): Any? {
-        val args = arrayOfNulls<Any>(method.parameterTypes.size)
-        for (i in method.parameterTypes.indices) {
-            val type = method.parameterTypes[i]
-            args[i] = when {
-                type.isAssignableFrom(app.javaClass) -> app
-                IBinder::class.java.isAssignableFrom(type) -> runCatching { getBinder("car_signal") }.getOrNull()
-                type == String::class.java -> key ?: "car_signal"
-                type == Int::class.javaPrimitiveType || type == Int::class.javaObjectType -> 0
-                type == Boolean::class.javaPrimitiveType || type == Boolean::class.javaObjectType -> false
-                type == Handler::class.java -> Handler(Looper.getMainLooper())
-                else -> null
-            }
-            if (args[i] == null && type.isPrimitive) return null
-        }
-        return runCatching { invoke { method.invoke(receiver, *args) } }.getOrNull()
-    }
+    private fun hasNoArgGetter(target: Any, name: String): Boolean =
+        allMethods(target.javaClass).any { it.name == name && it.parameterTypes.isEmpty() }
 
-    private fun construct(clazz: Class<*>, known: List<Any>): Any? {
-        for (ctor in clazz.declaredConstructors.sortedBy { it.parameterTypes.size }) {
-            val args = arrayOfNulls<Any>(ctor.parameterTypes.size)
-            var valid = true
-            for (i in ctor.parameterTypes.indices) {
-                val type = ctor.parameterTypes[i]
-                args[i] = known.firstOrNull { type.isAssignableFrom(it.javaClass) } ?: when {
-                    type.isAssignableFrom(app.javaClass) -> app
-                    IBinder::class.java.isAssignableFrom(type) -> runCatching { getBinder("car_signal") }.getOrNull()
-                    type == String::class.java -> "car_signal"
-                    type == Int::class.javaPrimitiveType || type == Int::class.javaObjectType -> 0
-                    type == Handler::class.java -> Handler(Looper.getMainLooper())
-                    else -> null
-                }
-                if (args[i] == null && (type.isPrimitive || type.isInterface)) valid = false
-            }
-            if (!valid) continue
-            val value = runCatching {
-                ctor.isAccessible = true
-                ctor.newInstance(*args)
-            }.getOrNull()
-            if (value != null) return value
+    private fun readZeroArgGetter(targets: List<Any>, name: String): Any? {
+        for (target in targets) {
+            val getter = allMethods(target.javaClass).firstOrNull {
+                it.name == name && it.parameterTypes.isEmpty()
+            } ?: continue
+            val raw = runCatching { invoke(getter, target) }.getOrNull() ?: continue
+            return unwrap(raw)
         }
         return null
-    }
-
-    private fun allMethods(clazz: Class<*>): List<java.lang.reflect.Method> {
-        val result = mutableListOf<java.lang.reflect.Method>()
-        var type: Class<*>? = clazz
-        while (type != null) {
-            val current = type
-            result += runCatching { current.declaredMethods.toList() }.getOrDefault(emptyList())
-            type = current.superclass
-        }
-        result += runCatching { clazz.methods.toList() }.getOrDefault(emptyList())
-        return result.distinctBy { it.name + it.parameterTypes.joinToString { p -> p.name } }
     }
 
     private fun unwrap(value: Any?): Any? {
-        if (value == null || value is Number || value is Boolean || value is String) return value
-        for (name in listOf("getValue", "getIntValue", "getStringValue", "getBooleanValue", "getData")) {
+        if (value == null || value is String || value is Number || value is Boolean) return value
+        if (value is Enum<*>) return value.name
+        for (name in listOf("getValue", "getIntValue", "getStringValue", "getBooleanValue", "getData", "getState")) {
             val getter = allMethods(value.javaClass).firstOrNull {
                 it.name == name && it.parameterTypes.isEmpty()
             } ?: continue
-            val raw = runCatching { invoke { getter.invoke(value) } }.getOrNull()
-            if (raw != null && raw !== value) return unwrap(raw)
+            val nested = runCatching { invoke(getter, value) }.getOrNull()
+            if (nested != null && nested !== value) return unwrap(nested)
         }
+        val enumName = allMethods(value.javaClass).firstOrNull {
+            it.name == "name" && it.parameterTypes.isEmpty()
+        }?.let { runCatching { invoke(it, value) }.getOrNull() }
+        if (enumName is String) return enumName
         return value.toString()
     }
 
-    private fun isPark(value: Any?): Boolean? {
-        if (value is Number) return null // ECARX numeric gear enums must not be guessed.
-        return when (value.toString().trim().uppercase(Locale.ROOT)) {
+    private fun parsePark(value: Any?): Boolean? {
+        if (value is Number) return null
+        return when (stringify(value).trim().uppercase(Locale.ROOT)) {
             "P", "PARK", "GEAR_PARK", "GEAR_SELECTION_PARK" -> true
             "R", "REVERSE", "N", "NEUTRAL", "D", "DRIVE", "S", "SPORT", "L" -> false
             else -> null
         }
     }
 
-    private fun isDoorOpen(value: Any?): Boolean? {
+    private fun parseDoor(value: Any?): Boolean? {
         if (value is Boolean) return value
         if (value is Number) return value.toInt() != 0
-        return when (value.toString().trim().uppercase(Locale.ROOT)) {
+        return when (stringify(value).trim().uppercase(Locale.ROOT)) {
             "1", "TRUE", "OPEN", "OPENED", "ON", "UNLATCHED" -> true
             "0", "FALSE", "CLOSED", "CLOSE", "SHUT", "OFF", "LATCHED" -> false
             else -> null
         }
     }
 
-    private fun readAndroidCar(): VehicleState {
-        val carClass = Class.forName("android.car.Car")
-        val factory = carClass.methods.firstOrNull {
-            it.name == "createCar" && Modifier.isStatic(it.modifiers) &&
-                it.parameterTypes.size == 1 && Context::class.java.isAssignableFrom(it.parameterTypes[0])
-        } ?: throw IllegalStateException("未提供android.car.Car.createCar")
-        val car = invoke { factory.invoke(null, app) } ?: throw IllegalStateException("Android Car Service不可用")
+    private fun stringify(value: Any?): String = when (value) {
+        null -> "null"
+        is Enum<*> -> value.name
+        else -> value.toString()
+    }
+
+    private fun allMethods(type: Class<*>): List<java.lang.reflect.Method> {
+        val methods = mutableListOf<java.lang.reflect.Method>()
+        var current: Class<*>? = type
+        while (current != null) {
+            val owner = current
+            methods += runCatching { owner.declaredMethods.toList() }.getOrDefault(emptyList())
+            current = owner.superclass
+        }
+        methods += runCatching { type.methods.toList() }.getOrDefault(emptyList())
+        return methods.distinctBy { it.name + it.parameterTypes.joinToString { p -> p.name } }
+    }
+
+    private fun invoke(method: java.lang.reflect.Method, receiver: Any?, vararg args: Any?): Any? {
         try {
-            val managerMethod = allMethods(car.javaClass).firstOrNull {
-                it.name == "getCarManager" && it.parameterTypes.contentEquals(arrayOf(String::class.java))
-            } ?: throw IllegalStateException("不支持getCarManager")
-            val manager = invoke { managerMethod.invoke(car, "property") }
-                ?: throw IllegalStateException("CarPropertyManager不可用")
-            val gear = readInt(manager, 289408000, 0)
-            val door = readInt(manager, 373295872, 1)
-            return VehicleState(gear == 4, door > 0, gear.toString(), door.toString(), "Android CarProperty")
-        } finally {
-            runCatching {
-                allMethods(car.javaClass).firstOrNull { it.name == "disconnect" && it.parameterTypes.isEmpty() }
-                    ?.invoke(car)
-            }
+            return method.invoke(receiver, *args)
+        } catch (error: InvocationTargetException) {
+            throw error.targetException
         }
     }
 
-    private fun readInt(manager: Any, id: Int, area: Int): Int {
-        val methods = allMethods(manager.javaClass)
-        val direct = methods.firstOrNull { it.name == "getIntProperty" && it.parameterTypes.size == 2 }
-        if (direct != null) return (invoke { direct.invoke(manager, id, area) } as? Number)?.toInt()
-            ?: throw IllegalStateException("车辆属性${id}非整数")
-        val typed = methods.firstOrNull {
-            it.name == "getProperty" && it.parameterTypes.size == 3 && it.parameterTypes[0] == Class::class.java
-        } ?: throw IllegalStateException("CarPropertyManager无读取方法")
-        val result = invoke { typed.invoke(manager, Integer::class.javaObjectType, id, area) }
-            ?: throw IllegalStateException("车辆属性${id}不可用")
-        if (result is Number) return result.toInt()
-        val getter = allMethods(result.javaClass).firstOrNull {
-            it.name == "getValue" && it.parameterTypes.isEmpty()
-        } ?: throw IllegalStateException("车辆属性${id}格式未知")
-        return (invoke { getter.invoke(result) } as? Number)?.toInt()
-            ?: throw IllegalStateException("车辆属性${id}无数值")
-    }
-
+    @Synchronized
     fun close() {
-        // Binder handles are short-lived reflection proxies; no persistent client is held.
-    }
-
-    private fun invoke(block: () -> Any?): Any? {
-        try { return block() } catch (e: InvocationTargetException) { throw e.targetException }
+        targets?.forEach { target ->
+            val method = allMethods(target.javaClass).firstOrNull {
+                it.name == "close" && it.parameterTypes.isEmpty()
+            } ?: return@forEach
+            runCatching { invoke(method, target) }
+        }
+        targets = null
     }
 }
