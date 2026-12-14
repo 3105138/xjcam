@@ -32,10 +32,17 @@ internal object RecordingStorage {
         val candidates = context.getExternalFilesDirs(Environment.DIRECTORY_MOVIES)
         for (candidate in candidates) {
             if (candidate == null) continue
-            val usable = runCatching {
+            val mountedRemovable = runCatching {
                 Environment.isExternalStorageRemovable(candidate) &&
-                    Environment.getExternalStorageState(candidate) == Environment.MEDIA_MOUNTED &&
-                    candidate.isDirectory && candidate.canWrite()
+                    Environment.getExternalStorageState(candidate) == Environment.MEDIA_MOUNTED
+            }.getOrDefault(false)
+            if (!mountedRemovable) continue
+
+            // Some head units return the app-specific USB path before creating it.
+            // Create that path now, after confirming the volume is mounted.
+            val usable = runCatching {
+                if (!candidate.exists()) candidate.mkdirs()
+                candidate.isDirectory && candidate.canWrite()
             }.getOrDefault(false)
             if (usable) return candidate
         }

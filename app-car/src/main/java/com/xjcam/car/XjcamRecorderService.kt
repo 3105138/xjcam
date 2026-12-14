@@ -65,7 +65,7 @@ class XjcamRecorderService : Service() {
         }
     }
 
-    private val rotateTask = object : Runnable {
+    private val rotateTask: Runnable = object : Runnable {
         override fun run() {
             val current = stream
             if (current != null && current.isRecording && !localRecordingPausedForRemote && activeSessionId == null) {
