@@ -35,6 +35,7 @@ All defaults are tunable after the first real-device test. The app should not be
 
 - The four preview tiles display direction labels: left mirror (左), right mirror (右), front (前), and rear (后).
 - Local recording is controlled by one start/stop toggle.
-- Settings can persist a user-selected document-tree folder. Completed MP4 segments are copied from an app-private staging file into that folder.
+- Settings offers two recording destinations: the app's internal Movies/XJCam folder or an automatically detected removable USB volume. The app creates an XJCam folder under its app-specific Movies directory on the selected volume; no system document picker or SAF copy step is used.
+- MP4 segments are written directly to the selected destination, avoiding a second full-file copy. Selecting USB while no mounted writable USB volume is present prevents recording and reports the missing device; it never silently falls back to internal storage.
 - Automatic recording can be enabled in Settings. The implementation attempts to read Android Automotive `GEAR_SELECTION` and the driver/front-left `DOOR_POS` property. It starts outside Park with the driver door closed and stops when that door opens.
 - Vehicle-property access is optional and must be verified on the actual head unit. The driver-door property is commonly protected by a signature/privileged permission; when either vehicle signal cannot be read, auto recording stays idle rather than guessing.

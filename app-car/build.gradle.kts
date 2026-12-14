@@ -11,8 +11,8 @@ android {
         applicationId = "com.xjcam.car"
         minSdk = 26
         targetSdk = 34
-        versionCode = 10
-        versionName = "0.3.7-recorder-settings"
+        versionCode = 11
+        versionName = "0.3.8-storage-options"
     }
 
     compileOptions {
@@ -31,5 +31,4 @@ kotlin {
 dependencies {
     implementation("com.github.pedroSG94.RootEncoder:library:2.8.2")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("androidx.documentfile:documentfile:1.0.1")
 }

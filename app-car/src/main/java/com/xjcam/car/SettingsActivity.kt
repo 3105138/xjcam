@@ -5,7 +5,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.ViewGroup
@@ -14,9 +13,8 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
-import androidx.documentfile.provider.DocumentFile
 
-/** Car-side recording settings. Folder access is granted by the Android document picker. */
+/** Car-side recording settings. Storage is selected as internal app storage or a removable USB volume. */
 class SettingsActivity : Activity() {
     private lateinit var pathText: TextView
     private lateinit var autoStatusText: TextView
@@ -43,18 +41,19 @@ class SettingsActivity : Activity() {
             setTextColor(android.graphics.Color.WHITE)
         }, matchParams())
 
-        root.addView(sectionTitle("录像保存路径"))
+        root.addView(sectionTitle("录像保存位置"))
+        root.addView(actionButton("内部存储（软件文件夹）") {
+            selectStorage(STORAGE_INTERNAL)
+        }, matchParams())
+        root.addView(actionButton("外部存储（U盘）") {
+            selectStorage(STORAGE_USB)
+        }, matchParams())
         pathText = TextView(this).apply {
             textSize = 13f
             setTextColor(0xFFDCE4EA.toInt())
-            setPadding(0, dp(8), 0, dp(10))
+            setPadding(0, dp(10), 0, dp(12))
         }
         root.addView(pathText, matchParams())
-        root.addView(actionButton("选择保存文件夹") { chooseFolder() }, matchParams())
-        root.addView(actionButton("恢复默认保存路径") {
-            preferences.edit().remove(KEY_RECORD_TREE_URI).apply()
-            renderPath()
-        }, matchParams())
 
         root.addView(sectionTitle("自动录像"))
         val autoSwitch = Switch(this).apply {
@@ -90,7 +89,7 @@ class SettingsActivity : Activity() {
         root.addView(autoStatusText, matchParams())
 
         root.addView(TextView(this).apply {
-            text = "说明：挡位通过 Android Automotive 车辆属性读取；主驾车门状态可能需要车机系统权限。若车辆信号不可读，自动录像会保持待机，不会在未知状态下盲目开始录像。"
+            text = "说明：自动录像依赖车机开放挡位和主驾车门信号。若车机不允许第三方应用读取，自动录像会保持待机，不会在未知状态下盲目启动。"
             textSize = 11f
             setTextColor(0xFF9BA7B0.toInt())
             setPadding(0, dp(4), 0, dp(18))
@@ -104,37 +103,26 @@ class SettingsActivity : Activity() {
         renderPath()
     }
 
-    private fun chooseFolder() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-            addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-        }
-        startActivityForResult(intent, REQUEST_FOLDER)
-    }
-
-    @Deprecated("Uses document-tree picker result for Android 8+ compatibility")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQUEST_FOLDER || resultCode != RESULT_OK) return
-        val uri = data?.data ?: return
-        val flags = (data.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION))
-        runCatching { contentResolver.takePersistableUriPermission(uri, flags) }
+    private fun selectStorage(mode: String) {
         getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-            .edit().putString(KEY_RECORD_TREE_URI, uri.toString()).apply()
+            .edit().putString(KEY_RECORD_STORAGE_MODE, mode).apply()
         renderPath()
     }
 
     private fun renderPath() {
-        val raw = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-            .getString(KEY_RECORD_TREE_URI, null)
-        if (raw.isNullOrBlank()) {
-            pathText.text = "默认目录：Android/data/com.xjcam.car/files/Movies/XJCam"
-            return
+        val mode = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getString(KEY_RECORD_STORAGE_MODE, STORAGE_INTERNAL) ?: STORAGE_INTERNAL
+        val directory = RecordingStorage.resolve(this, mode, create = true)
+        pathText.text = when {
+            directory != null -> {
+                val label = if (mode == STORAGE_USB) "外部存储（U盘）" else "内部存储（软件文件夹）"
+                "当前选择：$label\n录像会直接保存到：\n${directory.absolutePath}"
+            }
+            mode == STORAGE_USB ->
+                "当前选择：外部存储（U盘）\n未检测到已挂载且可写入的U盘。插入U盘后会自动创建 XJCam 文件夹；不会改存到内部存储。"
+            else ->
+                "无法创建内部录像目录，请检查应用存储空间。"
         }
-        val uri = Uri.parse(raw)
-        val name = runCatching { DocumentFile.fromTreeUri(this, uri)?.name }.getOrNull()
-        pathText.text = "当前目录：${name ?: uri.lastPathSegment ?: "已选择的文件夹"}"
     }
 
     private fun sectionTitle(value: String) = TextView(this).apply {
@@ -170,6 +158,7 @@ class SettingsActivity : Activity() {
         }
         autoStatusText.text = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
             .getString(KEY_AUTO_STATUS, "尚未检测车辆信号")
+        renderPath()
     }
 
     override fun onPause() {
@@ -182,9 +171,10 @@ class SettingsActivity : Activity() {
 
     companion object {
         const val PREFS_NAME = "xjcam_settings"
-        const val KEY_RECORD_TREE_URI = "record_tree_uri"
+        const val KEY_RECORD_STORAGE_MODE = "record_storage_mode"
+        const val STORAGE_INTERNAL = "internal"
+        const val STORAGE_USB = "usb"
         const val KEY_AUTO_RECORD_ENABLED = "auto_record_enabled"
         const val KEY_AUTO_STATUS = "auto_record_status"
-        private const val REQUEST_FOLDER = 2401
     }
 }

@@ -12,9 +12,7 @@ import android.os.IBinder
 import android.os.Binder
 import android.os.Looper
 import android.os.Environment
-import android.net.Uri
 import android.view.Surface
-import androidx.documentfile.provider.DocumentFile
 import org.json.JSONObject
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -72,7 +70,9 @@ class XjcamRecorderService : Service() {
             val current = stream
             if (current != null && current.isRecording && !localRecordingPausedForRemote && activeSessionId == null) {
                 runCatching { current.stopRecord() }
-                    .onSuccess { startNextSegment() }
+                    .onSuccess {
+                        if (!startNextSegment()) mainHandler.removeCallbacks(rotateTask)
+                    }
                     .onFailure { updateStatus("录像分段失败：${it.message}") }
             }
             mainHandler.postDelayed(this, SEGMENT_LENGTH_MS)
@@ -248,7 +248,11 @@ class XjcamRecorderService : Service() {
             return
         }
         autoRecordingOwned = autoTriggered
-        startNextSegment()
+        if (!startNextSegment()) {
+            autoRecordingOwned = false
+            notifyRecordingState(false)
+            return
+        }
         mainHandler.removeCallbacks(rotateTask)
         mainHandler.postDelayed(rotateTask, SEGMENT_LENGTH_MS)
     }
@@ -276,24 +280,30 @@ class XjcamRecorderService : Service() {
         }
     }
 
-    private fun startNextSegment() {
-        val current = stream ?: return
+    private fun startNextSegment(): Boolean {
+        val current = stream ?: return false
         val preferences = getSharedPreferences(SettingsActivity.PREFS_NAME, MODE_PRIVATE)
-        val customTreeUri = preferences.getString(SettingsActivity.KEY_RECORD_TREE_URI, null)
-        val directory = if (!customTreeUri.isNullOrBlank()) {
-            File(cacheDir, "xjcam_recording_staging")
-        } else {
-            File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "XJCam")
-        }
-        if (!directory.exists() && !directory.mkdirs()) {
-            updateStatus("无法创建录像目录：${directory.absolutePath}")
+        val mode = preferences.getString(
+            SettingsActivity.KEY_RECORD_STORAGE_MODE,
+            SettingsActivity.STORAGE_INTERNAL
+        ) ?: SettingsActivity.STORAGE_INTERNAL
+        val directory = RecordingStorage.resolve(this, mode, create = true)
+        if (directory == null) {
+            val message = if (mode == SettingsActivity.STORAGE_USB) {
+                "未检测到已挂载且可写入的U盘，录像未启动；请插入U盘或切换到内部存储"
+            } else {
+                "无法创建内部录像目录，请检查应用存储空间"
+            }
             autoRecordingOwned = false
-            return
+            notifyRecordingState(false)
+            updateStatus(message)
+            return false
         }
+
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val file = File(directory, "${stamp}_panoramic.mp4")
         segmentFile = file
-        try {
+        return try {
             current.startRecord(file.absolutePath, RecordController.RecordTracks.VIDEO) { status ->
                 when (status) {
                     RecordController.Status.STARTED,
@@ -309,43 +319,22 @@ class XjcamRecorderService : Service() {
                     }
                 }
             }
+            true
         } catch (e: Exception) {
             autoRecordingOwned = false
             notifyRecordingState(false)
             updateStatus("创建录像失败：${e.message}")
+            false
         }
     }
 
-    /** Copy finished staging MP4 files into the SAF folder selected in Settings. */
+    /** MP4 files are written directly to the selected internal or removable-volume folder. */
     private fun saveFinishedSegment(file: File) {
-        val preferences = getSharedPreferences(SettingsActivity.PREFS_NAME, MODE_PRIVATE)
-        val rawTreeUri = preferences.getString(SettingsActivity.KEY_RECORD_TREE_URI, null)
-        if (rawTreeUri.isNullOrBlank()) {
+        if (file.isFile && file.length() > 0L) {
             updateStatus("录像已保存：${file.absolutePath}")
-            return
+        } else {
+            updateStatus("录像已停止，但文件不存在或为空：${file.absolutePath}")
         }
-        Thread({
-            try {
-                val tree = DocumentFile.fromTreeUri(this, Uri.parse(rawTreeUri))
-                    ?: throw IllegalStateException("无法打开所选录像目录")
-                if (!tree.canWrite()) throw IllegalStateException("所选录像目录没有写入权限")
-                val old = tree.findFile(file.name)
-                old?.delete()
-                val destination = tree.createFile("video/mp4", file.name)
-                    ?: throw IllegalStateException("无法在所选目录创建 MP4 文件")
-                val output = contentResolver.openOutputStream(destination.uri, "w")
-                    ?: throw IllegalStateException("无法写入所选目录")
-                output.use { out ->
-                    file.inputStream().use { input -> input.copyTo(out) }
-                }
-                file.delete()
-                mainHandler.post { updateStatus("录像已保存到所选目录：${file.name}") }
-            } catch (e: Exception) {
-                mainHandler.post {
-                    updateStatus("录像已暂存，但复制到所选目录失败：${e.message}。文件保留在：${file.absolutePath}")
-                }
-            }
-        }, "xjcam-save-segment").start()
     }
 
     private fun notifyRecordingState(active: Boolean) {
