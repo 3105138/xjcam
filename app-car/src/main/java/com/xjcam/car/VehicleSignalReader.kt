@@ -220,18 +220,22 @@ internal class VehicleSignalReader(context: Context) {
         val methods = allMethods(manager.javaClass)
         val direct = methods.firstOrNull { it.name == "getIntProperty" && it.parameterTypes.size == 2 }
         if (direct != null) return (invoke { direct.invoke(manager, id, area) } as? Number)?.toInt()
-            ?: throw IllegalStateException("车辆属性$id非整数")
+            ?: throw IllegalStateException("车辆属性${id}非整数")
         val typed = methods.firstOrNull {
             it.name == "getProperty" && it.parameterTypes.size == 3 && it.parameterTypes[0] == Class::class.java
         } ?: throw IllegalStateException("CarPropertyManager无读取方法")
         val result = invoke { typed.invoke(manager, Integer::class.javaObjectType, id, area) }
-            ?: throw IllegalStateException("车辆属性$id不可用")
+            ?: throw IllegalStateException("车辆属性${id}不可用")
         if (result is Number) return result.toInt()
         val getter = allMethods(result.javaClass).firstOrNull {
             it.name == "getValue" && it.parameterTypes.isEmpty()
-        } ?: throw IllegalStateException("车辆属性$id格式未知")
+        } ?: throw IllegalStateException("车辆属性${id}格式未知")
         return (invoke { getter.invoke(result) } as? Number)?.toInt()
-            ?: throw IllegalStateException("车辆属性$id无数值")
+            ?: throw IllegalStateException("车辆属性${id}无数值")
+    }
+
+    fun close() {
+        // Binder handles are short-lived reflection proxies; no persistent client is held.
     }
 
     private fun invoke(block: () -> Any?): Any? {
