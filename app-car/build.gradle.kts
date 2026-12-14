@@ -11,8 +11,8 @@ android {
         applicationId = "com.xjcam.car"
         minSdk = 26
         targetSdk = 34
-        versionCode = 11
-        versionName = "0.3.8-storage-options"
+        versionCode = 12
+        versionName = "0.3.9-storage-quota-ecarx"
     }
 
     compileOptions {

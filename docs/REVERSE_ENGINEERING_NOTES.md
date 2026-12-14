@@ -42,3 +42,11 @@ Do not treat inferred method/class names as a complete API contract. Do not reus
 - Camera ID 1 preview successfully displayed four views in one horizontal 5120x800 strip, ordered left-to-right: right mirror, rear, front, left mirror.
 - Camera ID 0 preview displayed no usable image and reported preview failure. The exact Camera2 failure code/reason is not yet known.
 - The current capture architecture is therefore being changed to open Camera ID 1 once and split its four horizontal regions, rather than trying to open four separate Camera2 IDs.
+
+
+## Additional LingShi V3.0.38 findings
+
+- The supplied APK contains ECARX classes ecarx.car.ECarXCar, ECarXCarPropertyManagerBase, IECarXCarProperty.Stub, an AidlVehicleSource and the Binder service name car_signal.
+- DEX strings include getGearLvrIndcn (gear lever) and getDoorDrvrSts (driver door). It also refers to APVP/AOSP/VHAL property catalog sources.
+- The APK declares MANAGE_EXTERNAL_STORAGE and uses StorageManager/StorageVolume methods to enumerate mounted removable volumes and read UUID, total and usable bytes. Its settings strings indicate an external quota GB and deletion of oldest ordinary recordings while preserving locked recordings.
+- XJCam tries ECARX first and Android CarProperty second. Unknown numeric ECARX gear enums are not guessed; the on-device status exposes raw values/errors for confirmation. Head-unit runtime permission and signature access remain to be verified.

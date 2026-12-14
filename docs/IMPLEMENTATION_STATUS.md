@@ -5,7 +5,7 @@
 - Camera2 inventory reports the camera IDs, hardware level, lens facing, sensor orientation, supported SurfaceTexture sizes, AE FPS ranges and request capabilities visible to the XJCam package.
 - `CameraWallVideoSource` opens four selected Camera2 IDs, creates an OES texture / SurfaceTexture for each, and composes their frames into one 2x2 output surface using EGL/OpenGL.
 - Car-side recording uses RootEncoder's H.264 MediaCodec + MP4 record controller. It writes one combined `_panoramic.mp4` file per segment, not four separate files.
-- The car service starts as a camera foreground service, records in five-minute segments and exposes a remote control WebSocket.
+- The car service starts as a camera foreground service, records in configurable 1/5/10-minute segments and exposes a remote control WebSocket.
 - The car service handles the XJCam-owned `start_push` / `stop_push` signaling protocol and publishes the composed H.264 stream to the assigned RTMP URL.
 - The phone app authenticates to the signaling server, requests a watch session and plays the returned HLS stream.
 - Server prototype handles device online registration, phone requests, per-session stream paths, stop commands and health checks.
@@ -35,7 +35,7 @@ All defaults are tunable after the first real-device test. The app should not be
 
 - The four preview tiles display direction labels: left mirror (左), right mirror (右), front (前), and rear (后).
 - Local recording is controlled by one start/stop toggle.
-- Settings offers two recording destinations: the app's internal Movies/XJCam folder or an automatically detected removable USB volume. The app creates an XJCam folder under its app-specific Movies directory on the selected volume; no system document picker or SAF copy step is used.
-- MP4 segments are written directly to the selected destination, avoiding a second full-file copy. Selecting USB while no mounted writable USB volume is present prevents recording and reports the missing device; it never silently falls back to internal storage.
-- Automatic recording can be enabled in Settings. The implementation attempts to read Android Automotive `GEAR_SELECTION` and the driver/front-left `DOOR_POS` property. It starts outside Park with the driver door closed and stops when that door opens.
+- Settings offers internal storage or a removable USB volume. USB recordings are written directly to the single XJCam folder at the USB volume root (/XJCam); an existing folder is reused and never nested. Android 11+ root-level writes require the user to grant all-files access, as LingShi does.
+- The settings screen displays USB total/free capacity and an adjustable GB quota. When the quota or free space is reached, the oldest unlocked XJCam recording segments are deleted; unrelated files and locked recordings are excluded.
+- Automatic recording first tries the ECARX car_signal Binder/AIDL service and getGearLvrIndcn/getDoorDrvrSts identified in LingShi V3.0.38; public Android Automotive properties remain as fallback.
 - Vehicle-property access is optional and must be verified on the actual head unit. The driver-door property is commonly protected by a signature/privileged permission; when either vehicle signal cannot be read, auto recording stays idle rather than guessing.

@@ -57,6 +57,8 @@ class XjcamRecorderService : Service() {
     private var autoRecordingOwned = false
     private var autoStopLatched = false
     private var lastAutoStatus = ""
+    private var recordingSessionActive = false
+    private var rotatePending = false
 
     private val vehiclePollTask = object : Runnable {
         override fun run() {
@@ -67,15 +69,20 @@ class XjcamRecorderService : Service() {
 
     private val rotateTask: Runnable = object : Runnable {
         override fun run() {
+            if (!recordingSessionActive) return
             val current = stream
-            if (current != null && current.isRecording && !localRecordingPausedForRemote && activeSessionId == null) {
-                runCatching { current.stopRecord() }
-                    .onSuccess {
-                        if (!startNextSegment()) mainHandler.removeCallbacks(rotateTask)
-                    }
-                    .onFailure { updateStatus("录像分段失败：${it.message}") }
+            if (current == null || !current.isRecording || localRecordingPausedForRemote ||
+                activeSessionId != null || rotatePending
+            ) {
+                scheduleRotation()
+                return
             }
-            mainHandler.postDelayed(this, SEGMENT_LENGTH_MS)
+            rotatePending = true
+            runCatching { current.stopRecord() }.onFailure {
+                rotatePending = false
+                updateStatus("录像分片停止失败：${it.message}")
+                scheduleRotation()
+            }
         }
     }
 
@@ -240,28 +247,45 @@ class XjcamRecorderService : Service() {
         if (wsUrl.isNotBlank() && token.isNotBlank()) connectControlSocket(wsUrl, token)
     }
 
+    private fun configuredSegmentLengthMs(): Long {
+        val minutes = getSharedPreferences(SettingsActivity.PREFS_NAME, MODE_PRIVATE)
+            .getInt(SettingsActivity.KEY_SEGMENT_MINUTES, 5)
+            .let { if (it == 1 || it == 5 || it == 10) it else 5 }
+        return minutes * 60_000L
+    }
+
+    private fun scheduleRotation() {
+        mainHandler.removeCallbacks(rotateTask)
+        if (recordingSessionActive) mainHandler.postDelayed(rotateTask, configuredSegmentLengthMs())
+    }
+
     private fun startRecordingInternal(autoTriggered: Boolean = false) {
         val current = stream ?: return
         if (current.isRecording) {
             if (autoTriggered) autoRecordingOwned = true
+            recordingSessionActive = true
             updateStatus("本地录像已经在运行")
             return
         }
         autoRecordingOwned = autoTriggered
+        rotatePending = false
         if (!startNextSegment()) {
             autoRecordingOwned = false
+            recordingSessionActive = false
             notifyRecordingState(false)
             return
         }
-        mainHandler.removeCallbacks(rotateTask)
-        mainHandler.postDelayed(rotateTask, SEGMENT_LENGTH_MS)
+        recordingSessionActive = true
+        scheduleRotation()
     }
 
     private fun stopRecordingInternal(autoStop: Boolean = false) {
         mainHandler.removeCallbacks(rotateTask)
-        val wasAutoRecording = autoRecordingOwned
+        recordingSessionActive = false
+        rotatePending = false
+        val wasAuto = autoRecordingOwned
         autoRecordingOwned = false
-        if (wasAutoRecording && !autoStop) autoStopLatched = true
+        if (wasAuto && !autoStop) autoStopLatched = true
         stopCurrentRemote("recording_stopped")
         val current = stream
         if (current?.isRecording == true) {
@@ -282,22 +306,40 @@ class XjcamRecorderService : Service() {
 
     private fun startNextSegment(): Boolean {
         val current = stream ?: return false
-        val preferences = getSharedPreferences(SettingsActivity.PREFS_NAME, MODE_PRIVATE)
-        val mode = preferences.getString(
-            SettingsActivity.KEY_RECORD_STORAGE_MODE,
-            SettingsActivity.STORAGE_INTERNAL
-        ) ?: SettingsActivity.STORAGE_INTERNAL
-        val directory = RecordingStorage.resolve(this, mode, create = true)
+        val prefs = getSharedPreferences(SettingsActivity.PREFS_NAME, MODE_PRIVATE)
+        val usb = prefs.getString(SettingsActivity.KEY_RECORD_STORAGE_MODE, SettingsActivity.STORAGE_INTERNAL) ==
+            SettingsActivity.STORAGE_USB
+        val snapshot = RecordingStorage.inspect(this, usb, create = true)
+        val directory = snapshot.directory
         if (directory == null) {
-            val message = if (mode == SettingsActivity.STORAGE_USB) {
-                "未检测到已挂载且可写入的U盘，录像未启动；请插入U盘或切换到内部存储"
-            } else {
-                "无法创建内部录像目录，请检查应用存储空间"
-            }
             autoRecordingOwned = false
+            updateStatus(snapshot.error ?: "录像目录不可用")
             notifyRecordingState(false)
-            updateStatus(message)
             return false
+        }
+
+        val quotaGb = prefs.getInt(
+            SettingsActivity.KEY_RECORD_QUOTA_GB,
+            minOf(32, snapshot.maxQuotaGb)
+        ).coerceIn(1, snapshot.maxQuotaGb)
+        val duration = configuredSegmentLengthMs()
+        val expectedBytes = (
+            VIDEO_BITRATE.toLong() * duration / 8_000L * 1.20
+        ).toLong()
+        val room = RecordingStorage.makeRoom(
+            directory,
+            quotaGb.toLong() * RecordingStorage.GIB,
+            expectedBytes,
+            segmentFile
+        )
+        if (!room.success) {
+            autoRecordingOwned = false
+            updateStatus(room.reason ?: "录像空间不足，无法继续录像")
+            notifyRecordingState(false)
+            return false
+        }
+        if (room.deleted > 0) {
+            updateStatus("达到录像空间上限，已循环删除最早的 ${room.deleted} 段录像")
         }
 
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
@@ -314,8 +356,19 @@ class XjcamRecorderService : Service() {
                     }
                     RecordController.Status.PAUSED -> updateStatus("录像已暂停")
                     RecordController.Status.STOPPED -> {
+                        if (segmentFile == file) segmentFile = null
                         notifyRecordingState(false)
                         saveFinishedSegment(file)
+                        if (rotatePending && recordingSessionActive) {
+                            rotatePending = false
+                            if (startNextSegment()) {
+                                scheduleRotation()
+                            } else {
+                                recordingSessionActive = false
+                                autoRecordingOwned = false
+                                mainHandler.removeCallbacks(rotateTask)
+                            }
+                        }
                     }
                 }
             }
@@ -328,12 +381,23 @@ class XjcamRecorderService : Service() {
         }
     }
 
-    /** MP4 files are written directly to the selected internal or removable-volume folder. */
     private fun saveFinishedSegment(file: File) {
-        if (file.isFile && file.length() > 0L) {
-            updateStatus("录像已保存：${file.absolutePath}")
+        if (!file.isFile || file.length() <= 0L) {
+            updateStatus("录像文件不存在或为空：${file.absolutePath}")
+            return
+        }
+        val quota = getSharedPreferences(SettingsActivity.PREFS_NAME, MODE_PRIVATE)
+            .getInt(SettingsActivity.KEY_RECORD_QUOTA_GB, 32).coerceAtLeast(1)
+        val result = RecordingStorage.makeRoom(
+            file.parentFile ?: return,
+            quota.toLong() * RecordingStorage.GIB,
+            0L,
+            minimumFree = 0L
+        )
+        if (result.deleted > 0) {
+            updateStatus("录像已保存，空间上限已触发并清理 ${result.deleted} 段最早录像")
         } else {
-            updateStatus("录像已停止，但文件不存在或为空：${file.absolutePath}")
+            updateStatus("录像已保存：${file.absolutePath}")
         }
     }
 
@@ -374,8 +438,8 @@ class XjcamRecorderService : Service() {
                 vehicleSignalReader = it
             }
             val state = reader.readState()
-            val inPark = state.gearSelection == VehicleSignalReader.GEAR_PARK
-            val driverDoorOpen = state.driverDoorPosition > 0
+            val inPark = state.inPark
+            val driverDoorOpen = state.driverDoorOpen
 
             if (inPark && !autoRecordingOwned) autoStopLatched = false
 
@@ -397,7 +461,7 @@ class XjcamRecorderService : Service() {
             }
 
             publishAutoStatus(
-                "车辆信号正常：${if (inPark) "P 挡" else "非 P 挡"}；主驾车门${if (driverDoorOpen) "已打开" else "已关闭"}"
+                "${state.source}：挡位=${state.gearRaw}（${if (inPark) "P挡" else "非P挡"}）；主驾车门=${state.doorRaw}（${if (driverDoorOpen) "打开" else "关闭"}）"
             )
         } catch (e: Exception) {
             val detail = e.cause?.message ?: e.message ?: e.javaClass.simpleName
@@ -591,12 +655,11 @@ class XjcamRecorderService : Service() {
         const val EXTRA_DEVICE_TOKEN = "device_token"
         private const val CHANNEL_ID = "xjcam_recording"
         private const val NOTIFICATION_ID = 3801
-        private const val SEGMENT_LENGTH_MS = 5 * 60 * 1000L
         private const val VIDEO_WIDTH = 1280
         private const val VIDEO_HEIGHT = 720
         private const val VIDEO_BITRATE = 2_500_000
         private const val VIDEO_FPS = 25
         private const val CAMERA_HANDOFF_DELAY_MS = 700L
-        private const val AUTO_RECORD_POLL_MS = 1_500L
+        private const val AUTO_RECORD_POLL_MS = 250L
     }
 }
