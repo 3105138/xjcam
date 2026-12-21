@@ -344,6 +344,19 @@ class MainActivity : Activity() {
         currentHlsUrl = null
     }
 
+    override fun onStart() {
+        super.onStart()
+        val url = currentHlsUrl
+        if (!url.isNullOrBlank()) {
+            val exo = player
+            if (exo == null || exo.playbackState == Player.STATE_IDLE) {
+                playUrl(url)
+            } else {
+                exo.playWhenReady = true
+            }
+        }
+    }
+
     override fun onStop() {
         super.onStop()
         player?.pause()
