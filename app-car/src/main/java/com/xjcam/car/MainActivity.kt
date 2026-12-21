@@ -288,7 +288,7 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(18), dp(12), dp(18), dp(8))
                 addView(TextView(this@MainActivity).apply {
-                    text = "使用手机 XJCam 扫描此二维码即可绑定。二维码 3 分钟有效，只能使用一次。"
+                    text = "使用手机 XJCam 扫描即可绑定。二维码 3 分钟有效，期间可供多部手机扫码（最多 20 次）。"
                     textSize = 14f
                     setTextColor(android.graphics.Color.DKGRAY)
                 })
