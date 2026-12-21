@@ -11,8 +11,12 @@
     }
 
     @websocket path /ws
-    reverse_proxy @websocket signaling:8080
+    handle @websocket {
+        reverse_proxy signaling:8080
+    }
 
     # HLS is only exposed through HTTPS; MediaMTX port 8888 stays private.
-    reverse_proxy mediamtx:8888
+    handle {
+        reverse_proxy mediamtx:8888
+    }
 }
