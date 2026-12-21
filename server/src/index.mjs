@@ -216,13 +216,11 @@ const server = http.createServer((req, res) => {
       const activeSession = Array.from(sessions.values())
         .some(session => session.path === requestedPath);
       const validPath = requestedPath.startsWith('xjcam/');
+      // Authorize RTMP publishing by the short-lived, unguessable active session path.
+      // Do not depend on RTMP username/password parsing in the Android encoder.
       const validPublisher =
         body.action === 'publish' &&
         body.protocol === 'rtmp' &&
-        RTMP_PUBLISH_USER.length > 0 &&
-        RTMP_PUBLISH_PASS.length >= 24 &&
-        safeEqual(body.user, RTMP_PUBLISH_USER) &&
-        safeEqual(body.password, RTMP_PUBLISH_PASS) &&
         validPath &&
         activeSession;
       const validReader =
@@ -242,10 +240,7 @@ const server = http.createServer((req, res) => {
           path: requestedPath,
           activeSession,
           validPath,
-          userMatch: typeof body.user === 'string' && safeEqual(body.user, RTMP_PUBLISH_USER),
-          passwordMatch: typeof body.password === 'string' && safeEqual(body.password, RTMP_PUBLISH_PASS),
-          configuredUser: RTMP_PUBLISH_USER.length > 0,
-          configuredPasswordLength: RTMP_PUBLISH_PASS.length
+          publisherSessionAuthorized: body.action === 'publish' && body.protocol === 'rtmp' && validPath && activeSession
         }));
         res.writeHead(401, { 'content-type': 'application/json' });
         res.end('{"error":"unauthorized"}');
