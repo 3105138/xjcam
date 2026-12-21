@@ -160,6 +160,15 @@ class MainActivity : Activity() {
             startActivity(Intent(this, SettingsActivity::class.java))
         })
         railContent.addView(railButton("显示手机绑定二维码") { requestPhonePairingQr() })
+        railContent.addView(railButton("开启辅助保活") {
+            startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        })
+        railContent.addView(TextView(this).apply {
+            text = "辅助保活为可选项。进入系统无障碍设置后，手动开启 XJCam 辅助保活服务。"
+            textSize = 10f
+            setTextColor(0xFFB9C5CE.toInt())
+            setPadding(0, dp(3), 0, dp(8))
+        })
 
         railContent.addView(label("远程连接"))
         railContent.addView(TextView(this).apply {

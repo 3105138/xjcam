@@ -85,6 +85,18 @@
             android:stopWithTask="false"
             android:foregroundServiceType="camera|connectedDevice" />
         <service
+            android:name=".KeepAliveAccessibilityService"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/keep_alive_accessibility_service" />
+        </service>
+        <service
             android:name=".XjcamRecorderService"
             android:enabled="true"
             android:exported="false"

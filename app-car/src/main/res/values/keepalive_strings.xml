@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="xjcam_accessibility_keepalive_description">当系统绑定此服务时，辅助恢复 XJCam 后台连接。不会读取屏幕内容或执行点击操作。</string>
+</resources>
