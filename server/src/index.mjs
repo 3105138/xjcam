@@ -350,14 +350,25 @@ wss.on('connection', ws => {
     }
 
     if (ws.role === 'phone' && msg.type === 'watch_start') {
+      if (!safeId(msg.deviceId)) { send(ws, { type: 'error', code: 'invalid_device_id' }); return; }
+      // Make watch_start idempotent: repeated taps/retries from the same phone
+      // must not allocate another RTMP session or send a second start_push.
       const activeSession = sessions.get(ws.sessionId);
+      if (activeSession && activeSession.deviceId === msg.deviceId) {
+        send(ws, {
+          type: 'watch_pending',
+          sessionId: activeSession.sessionId,
+          deviceId: activeSession.deviceId,
+          hlsUrl: activeSession.hlsUrl
+        });
+        return;
+      }
       if (activeSession) {
         const previousDevice = devices.get(activeSession.deviceId);
         send(previousDevice, { type: 'stop_push', sessionId: activeSession.sessionId, reason: 'switch_device' });
         sessions.delete(activeSession.sessionId);
         if (previousDevice?.sessionId === activeSession.sessionId) previousDevice.sessionId = undefined;
       }
-      if (!safeId(msg.deviceId)) { send(ws, { type: 'error', code: 'invalid_device_id' }); return; }
       if (ws.deviceId && ws.deviceId !== msg.deviceId) {
         send(ws, { type: 'error', code: 'device_not_bound' });
         return;
