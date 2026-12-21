@@ -235,6 +235,18 @@ const server = http.createServer((req, res) => {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end('{"ok":true}');
       } else {
+        // Diagnostic only: never log RTMP credentials.
+        console.warn('[mediamtx-auth] rejected', JSON.stringify({
+          action: body.action ?? '',
+          protocol: body.protocol ?? '',
+          path: requestedPath,
+          activeSession,
+          validPath,
+          userMatch: typeof body.user === 'string' && safeEqual(body.user, RTMP_PUBLISH_USER),
+          passwordMatch: typeof body.password === 'string' && safeEqual(body.password, RTMP_PUBLISH_PASS),
+          configuredUser: RTMP_PUBLISH_USER.length > 0,
+          configuredPasswordLength: RTMP_PUBLISH_PASS.length
+        }));
         res.writeHead(401, { 'content-type': 'application/json' });
         res.end('{"error":"unauthorized"}');
       }
