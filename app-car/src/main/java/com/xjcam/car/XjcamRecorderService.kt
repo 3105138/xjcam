@@ -130,6 +130,18 @@ class XjcamRecorderService : Service() {
         when (intent?.action) {
             ACTION_PREVIEW_START, ACTION_BOOT_START ->
                 startPipeline(intent ?: Intent().putExtra(EXTRA_CAMERA_IDS, "1"), startRecording = false)
+            ACTION_WAKE_RECOVER -> {
+                if (stream == null) {
+                    startPipeline(Intent().putExtra(EXTRA_CAMERA_IDS, "1"), startRecording = false)
+                } else {
+                    // A stale WebSocket can remain non-null after the vehicle modem
+                    // drops during sleep. Force a fresh authenticated control session.
+                    socket?.cancel()
+                    socket = null
+                    connectControlSocketIfConfigured()
+                    updateStatus("检测到车机唤醒，正在恢复服务器连接")
+                }
+            }
             ACTION_START -> startPipeline(intent, startRecording = true)
             ACTION_STOP -> stopEverything()
             null -> startPipeline(Intent().putExtra(EXTRA_CAMERA_IDS, "1"), startRecording = false)
@@ -821,6 +833,7 @@ class XjcamRecorderService : Service() {
     companion object {
         const val ACTION_PREVIEW_START = "com.xjcam.car.PREVIEW_START"
         const val ACTION_BOOT_START = "com.xjcam.car.BOOT_START"
+        const val ACTION_WAKE_RECOVER = "com.xjcam.car.WAKE_RECOVER"
         const val ACTION_START = "com.xjcam.car.START"
         const val ACTION_STOP = "com.xjcam.car.STOP"
         const val ACTION_STATUS = "com.xjcam.car.STATUS"
