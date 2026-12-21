@@ -628,21 +628,23 @@ class XjcamRecorderService : Service() {
             return
         }
         val current = stream ?: return
-        // A start request is idempotent while the same or another session is already
-        // starting/streaming. Never invoke RootEncoder startStream() concurrently.
+        // Ignore duplicate requests for the same session. If a different start
+        // is already being negotiated, reject it explicitly instead of leaving
+        // the phone waiting forever.
         if (activeSessionId == session || pendingSessionId == session) return
-        if (remoteStartInProgress || current.isStreaming || activeSessionId != null) {
-            if (activeSessionId != null && activeSessionId != session) {
-                sendSocket(JSONObject().put("type", "push_stopped")
-                    .put("sessionId", session).put("reason", "device_stream_already_active"))
-            } else {
-                updateStatus("远程推流正在启动，请勿重复启动")
-            }
+        if (remoteStartInProgress) {
+            sendSocket(JSONObject().put("type", "push_stopped")
+                .put("sessionId", session).put("reason", "another_stream_start_in_progress"))
+            return
+        }
+        if (activeSessionId != null && activeSessionId != session) {
+            sendSocket(JSONObject().put("type", "push_stopped")
+                .put("sessionId", session).put("reason", "device_stream_already_active"))
             return
         }
 
-        // A previous RTMP connection can outlive its signaling session. Only
-        // restart after the old publisher has actually stopped.
+        // A previous RTMP connection can outlive its signaling session. Stop
+        // that stale publisher before starting the new session.
         val previousSession = activeSessionId ?: pendingSessionId
         val mustStopExistingStream = current.isStreaming || remoteStopInProgress
         if (previousSession != null) {
@@ -651,11 +653,13 @@ class XjcamRecorderService : Service() {
             sendSocket(JSONObject().put("type", "push_stopped")
                 .put("sessionId", previousSession).put("reason", "replaced"))
         }
-        if (mustStopExistingStream) {
+        if (current.isStreaming && !remoteStopInProgress) {
             ignoreNextRemoteDisconnect = true
+            remoteStopInProgress = true
             runCatching { current.stopStream() }
                 .onFailure {
                     ignoreNextRemoteDisconnect = false
+                    remoteStopInProgress = false
                     sendSocket(JSONObject().put("type", "push_stopped")
                         .put("sessionId", session).put("reason", "previous_stream_stop_failed"))
                     updateStatus("无法停止上一次 RTMP 推流：" + it.message)
@@ -665,7 +669,6 @@ class XjcamRecorderService : Service() {
 
         pendingSessionId = session
         remoteStartInProgress = true
-        remoteStopInProgress = false
         if (current.isRecording && !localRecordingPausedForRemote) {
             current.pauseRecord()
             localRecordingPausedForRemote = true
@@ -679,10 +682,13 @@ class XjcamRecorderService : Service() {
             // signaling messages are serialized on the main thread.
             if (current.isStreaming) {
                 remoteStartInProgress = false
-                activeSessionId = session
+                remoteStopInProgress = false
                 pendingSessionId = null
-                sendSocket(JSONObject().put("type", "push_started").put("sessionId", session))
-                updateStatus("检测到远程推流已运行，复用当前连接")
+                resumeLocalRecording()
+                sendBroadcast(Intent(ACTION_CAMERA_RELEASE).setPackage(packageName))
+                sendSocket(JSONObject().put("type", "push_stopped")
+                    .put("sessionId", session).put("reason", "stale_stream_did_not_stop"))
+                updateStatus("上一次远程推流未能停止，已取消本次启动；请重新点击远程查看")
                 return@postDelayed
             }
             runCatching { current.startStream(url) }
