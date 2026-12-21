@@ -272,7 +272,7 @@ class XjcamRecorderService : Service() {
             val random = java.security.SecureRandom()
             val bytes = ByteArray(32)
             random.nextBytes(bytes)
-            installSecret = bytes.joinToString("") { "%02x".format(it) }
+            installSecret = bytes.joinToString("") { "%02x".format(it.toInt() and 0xff) }
             prefs.edit()
                 .putString(KEY_INSTALL_ID, installId)
                 .putString(KEY_INSTALL_SECRET, installSecret)
