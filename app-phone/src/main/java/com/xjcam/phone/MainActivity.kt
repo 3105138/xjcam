@@ -224,7 +224,11 @@ class MainActivity : Activity() {
                         }
                     }
                     "watch_error" -> runOnUiThread {
-                        status.text = "远程查看失败：${message.optString("code")}"
+                        status.text = when (message.optString("code")) {
+                            "device_busy" -> "车机正在被另一部手机远程查看，请稍后再试"
+                            "device_offline" -> "车机当前不在线，请确认车机已启动 XJCam"
+                            else -> "远程查看失败：" + message.optString("code")
+                        }
                     }
                     "watch_stopped" -> runOnUiThread {
                         stopPlayback()
