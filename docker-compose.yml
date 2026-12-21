@@ -11,7 +11,7 @@ services:
       XJCAM_PHONE_TOKEN: ${XJCAM_PHONE_TOKEN:?Set XJCAM_PHONE_TOKEN in .env}
       RTMP_PUBLISH_USER: ${RTMP_PUBLISH_USER:?Set RTMP_PUBLISH_USER in .env}
       RTMP_PUBLISH_PASS: ${RTMP_PUBLISH_PASS:?Set RTMP_PUBLISH_PASS in .env}
-      RTMP_PUBLIC_BASE: ${RTMP_PUBLIC_BASE:-rtmp://127.0.0.1:1935}
+      RTMP_PUBLIC_BASE: ${RTMP_PUBLIC_BASE:-rtmps://127.0.0.1:1936}
       HLS_PUBLIC_BASE: ${HLS_PUBLIC_BASE:-https://127.0.0.1}
     ports:
       - "127.0.0.1:8080:8080"
@@ -21,8 +21,11 @@ services:
     image: bluenviron/mediamtx:1.11.3
     volumes:
       - ./deploy/mediamtx.yml:/mediamtx.yml:ro
+      - caddy_data:/caddy-data:ro
     ports:
-      - "1935:1935"
+      - "1936:1936"
+    depends_on:
+      - signaling
     restart: unless-stopped
 
   caddy:
@@ -37,7 +40,6 @@ services:
       - caddy_config:/config
     depends_on:
       - signaling
-      - mediamtx
     restart: unless-stopped
 
 volumes:
