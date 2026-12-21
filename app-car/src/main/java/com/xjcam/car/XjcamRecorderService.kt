@@ -820,6 +820,7 @@ class XjcamRecorderService : Service() {
 
     companion object {
         const val ACTION_PREVIEW_START = "com.xjcam.car.PREVIEW_START"
+        const val ACTION_BOOT_START = "com.xjcam.car.BOOT_START"
         const val ACTION_START = "com.xjcam.car.START"
         const val ACTION_STOP = "com.xjcam.car.STOP"
         const val ACTION_STATUS = "com.xjcam.car.STATUS"
