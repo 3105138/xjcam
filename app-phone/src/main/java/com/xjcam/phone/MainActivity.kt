@@ -1,6 +1,7 @@
 package com.xjcam.phone
 
 import android.app.Activity
+import android.content.pm.ActivityInfo
 import android.content.Intent
 import android.graphics.Matrix
 import android.os.Bundle
@@ -47,9 +48,17 @@ class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private var socket: WebSocket? = null
     private val players = mutableListOf<ExoPlayer>()
-    private val tileViews = mutableListOf<TextureView>()
-    private val tileFrames = mutableListOf<FrameLayout>()
-    private val tileSpinners = mutableListOf<ProgressBar>()
+    private lateinit var videoView: TextureView
+    private lateinit var videoSpinner: ProgressBar
+    private lateinit var videoArea: FrameLayout
+    private lateinit var fullScreenButton: Button
+    private var isFullScreen = false
+    private var previousOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    private var videoWidth = 0
+    private var videoHeight = 0
+    private var zoom = 1f
+    private var panX = 0f
+    private var panY = 0f
     private lateinit var status: TextView
     private lateinit var boundDevice: TextView
     private lateinit var timeView: TextView
@@ -62,7 +71,6 @@ class MainActivity : Activity() {
     private var currentServerUrl = ""
     private var pendingPairingCode: String? = null
     private var serverAuthenticated = false
-    private var selectedTile = -1
     private var playbackPaused = false
     private var userStopped = false
     private val clock = object : Runnable {
@@ -98,11 +106,22 @@ class MainActivity : Activity() {
             setTextColor(0xff9eabb8.toInt())
             setPadding(dp(3), 0, dp(3), dp(7))
         }
-        val videoArea = FrameLayout(this).apply {
+        videoArea = FrameLayout(this).apply {
             setBackgroundColor(0xff050709.toInt())
         }
         videoGrid = FrameLayout(this)
         videoArea.addView(videoGrid, FrameLayout.LayoutParams(-1, -1))
+        videoView = TextureView(this).apply {
+            isClickable = false
+            isFocusable = false
+        }
+        videoGrid.addView(videoView, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+        videoSpinner = ProgressBar(this).apply {
+            isIndeterminate = true
+            visibility = View.GONE
+        }
+        videoArea.addView(videoSpinner, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.CENTER))
+        installZoom()
         timeView = TextView(this).apply {
             textSize = 12f
             setTextColor(0xffffffff.toInt())
@@ -140,135 +159,115 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
         }
         secondary.addView(makeButton("扫码绑定") { startQrScan() }, weightedButton())
+        secondary.addView(makeButton("全屏") { toggleFullScreen() }.also { fullScreenButton = it }, weightedButton())
         secondary.addView(makeButton("解除绑定") { clearBinding() }, weightedButton())
-        secondary.addView(makeButton("退出单路") {
-            selectedTile = -1
-            updateTileLayout()
-        }, weightedButton())
         bottomBar.addView(primary)
         bottomBar.addView(secondary)
         root.addView(bottomBar)
         setContentView(root)
-        repeat(4) { index -> createTile(index) }
-        updateTileLayout()
         handler.post(clock)
     }
 
-    private fun createTile(index: Int) {
-        val frame = FrameLayout(this).apply {
-            setBackgroundColor(0xff080b0e.toInt())
-            setOnClickListener {
-                selectedTile = if (selectedTile == index) -1 else index
-                updateTileLayout()
+    /** Keep the source aspect ratio; never stretch or crop the live picture. */
+    private fun fitVideoLayout(width: Int, height: Int) {
+        if (width <= 0 || height <= 0 || !::videoGrid.isInitialized) return
+        videoWidth = width
+        videoHeight = height
+        videoGrid.post {
+            val availableW = videoGrid.width
+            val availableH = videoGrid.height
+            if (availableW <= 0 || availableH <= 0) return@post
+            val ratio = width.toFloat() / height.toFloat()
+            var targetW = availableW
+            var targetH = (targetW / ratio).toInt()
+            if (targetH > availableH) {
+                targetH = availableH
+                targetW = (targetH * ratio).toInt()
             }
+            val lp = FrameLayout.LayoutParams(targetW, targetH, Gravity.CENTER)
+            videoView.layoutParams = lp
+            applyZoomTransform()
         }
-        val pv = TextureView(this).apply {
-            isClickable = false
-            isFocusable = false
-        }
-        val label = TextView(this).apply {
-            text = listOf("左", "右", "前", "后")[index]
-            textSize = 12f
-            setTextColor(0xffffffff.toInt())
-            setBackgroundColor(0xaa000000.toInt())
-            setPadding(dp(7), dp(3), dp(7), dp(3))
-            elevation = dp(5).toFloat()
-        }
-        val spinner = ProgressBar(this).apply {
-            isIndeterminate = true
-            visibility = View.GONE
-        }
-        frame.addView(pv, FrameLayout.LayoutParams(-1, -1))
-        frame.addView(label, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START))
-        frame.addView(spinner, FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER))
-        videoGrid.addView(frame)
-        tileFrames.add(frame)
-        tileViews.add(pv)
-        tileSpinners.add(spinner)
-        installZoom(pv, index)
     }
 
-    private fun installZoom(view: TextureView, index: Int) {
-        var zoom = 1f
-        var panX = 0f
-        var panY = 0f
+    private fun installZoom() {
         var lastX = 0f
         var lastY = 0f
         var dragging = false
         val detector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(detector: ScaleGestureDetector): Boolean {
-                zoom = (zoom * detector.scaleFactor).coerceIn(1f, 4f)
-                applyTileTransform(index, zoom, panX, panY)
+                zoom = (zoom * detector.scaleFactor).coerceIn(1f, 5f)
+                if (zoom == 1f) { panX = 0f; panY = 0f }
+                applyZoomTransform()
                 return true
             }
         })
-        view.setOnTouchListener { v, event ->
+        videoView.setOnTouchListener { _, event ->
             detector.onTouchEvent(event)
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    lastX = event.x; lastY = event.y; dragging = true
+                    lastX = event.x
+                    lastY = event.y
+                    dragging = true
                 }
                 MotionEvent.ACTION_MOVE -> if (dragging && !detector.isInProgress && zoom > 1f) {
                     panX += event.x - lastX
                     panY += event.y - lastY
-                    applyTileTransform(index, zoom, panX, panY)
-                    lastX = event.x; lastY = event.y
+                    applyZoomTransform()
+                    lastX = event.x
+                    lastY = event.y
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> dragging = false
             }
-            false
+            true
         }
     }
 
-    private fun applyTileTransform(index: Int, zoom: Float, panX: Float, panY: Float) {
-        val texture = tileViews.getOrNull(index) ?: return
-        texture.post {
-            val w = texture.width.toFloat()
-            val h = texture.height.toFloat()
+    private fun applyZoomTransform() {
+        if (!::videoView.isInitialized) return
+        videoView.post {
+            val w = videoView.width.toFloat()
+            val h = videoView.height.toFloat()
             if (w <= 0f || h <= 0f) return@post
-            // Crop the corresponding quadrant from the car's composited 2x2 stream.
             val matrix = Matrix()
-            matrix.setScale(2f * zoom, 2f * zoom)
-            val col = index % 2
-            val row = index / 2
-            matrix.postTranslate(-col * w * zoom + panX, -row * h * zoom + panY)
-            texture.setTransform(matrix)
+            matrix.setScale(zoom, zoom, w / 2f, h / 2f)
+            matrix.postTranslate(panX, panY)
+            videoView.setTransform(matrix)
         }
     }
 
-    private fun updateTileLayout() {
-        if (!::videoGrid.isInitialized) return
-        val single = selectedTile >= 0
-        for (i in 0..3) {
-            val frame = tileFrames[i]
-            frame.visibility = if (single && i != selectedTile) View.GONE else View.VISIBLE
-            val lp = FrameLayout.LayoutParams(
-                if (single) -1 else 0,
-                if (single) -1 else 0
+    private fun toggleFullScreen() {
+        if (!isFullScreen) {
+            previousOrientation = requestedOrientation
+            isFullScreen = true
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            window.decorView.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
             )
-            if (!single) {
-                lp.width = videoGrid.width / 2
-                lp.height = videoGrid.height / 2
-                lp.leftMargin = (i % 2) * lp.width
-                lp.topMargin = (i / 2) * lp.height
-            }
-            frame.layoutParams = lp
-            frame.setOnClickListener {
-                selectedTile = if (selectedTile == i) -1 else i
-                updateTileLayout()
-            }
-            frame.findViewWithTag<View>("unused")
+            fullScreenButton.text = "退出全屏"
+        } else {
+            leaveFullScreen()
         }
-        videoGrid.post {
-            if (selectedTile < 0) {
-                for (i in 0..3) {
-                    val frame = tileFrames[i]
-                    val lp = FrameLayout.LayoutParams(videoGrid.width / 2, videoGrid.height / 2)
-                    lp.leftMargin = (i % 2) * lp.width
-                    lp.topMargin = (i / 2) * lp.height
-                    frame.layoutParams = lp
-                }
-            }
+    }
+
+    private fun leaveFullScreen() {
+        if (!isFullScreen) return
+        isFullScreen = false
+        requestedOrientation = previousOrientation
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+        if (::fullScreenButton.isInitialized) fullScreenButton.text = "全屏"
+    }
+
+    override fun onBackPressed() {
+        if (isFullScreen) {
+            leaveFullScreen()
+        } else {
+            super.onBackPressed()
         }
     }
 
@@ -428,35 +427,32 @@ class MainActivity : Activity() {
         runCatching {
             userStopped = false
             playbackPaused = false
-            players.forEachIndexed { index, player ->
-                tileViews.getOrNull(index)?.let { player.clearVideoTextureView(it) }
+            players.forEach { player ->
+                player.clearVideoTextureView(videoView)
                 player.release()
             }
             players.clear()
-            repeat(4) { index ->
-                val exo = ExoPlayer.Builder(this).build()
-                players.add(exo)
-                exo.setVideoTextureView(tileViews[index])
-                exo.addListener(object : Player.Listener {
-                    override fun onPlaybackStateChanged(state: Int) {
-                        tileSpinners[index].visibility = if (state == Player.STATE_BUFFERING) View.VISIBLE else View.GONE
-                        if (index == 0) {
-                            if (state == Player.STATE_READY) status.text = "远程视频已连接"
-                            else if (state == Player.STATE_BUFFERING) status.text = "正在缓冲远程视频…"
-                        }
-                    }
-                    override fun onPlayerError(error: PlaybackException) {
-                        tileSpinners[index].visibility = View.GONE
-                        if (index == 0) status.text = "视频播放失败：${error.errorCodeName}"
-                    }
-                    override fun onVideoSizeChanged(videoSize: VideoSize) {
-                        applyTileTransform(index, 1f, 0f, 0f)
-                    }
-                })
-                exo.setMediaItem(MediaItem.fromUri(url))
-                exo.prepare()
-                exo.playWhenReady = true
-            }
+            zoom = 1f; panX = 0f; panY = 0f
+            val exo = ExoPlayer.Builder(this).build()
+            players.add(exo)
+            exo.setVideoTextureView(videoView)
+            exo.addListener(object : Player.Listener {
+                override fun onPlaybackStateChanged(state: Int) {
+                    videoSpinner.visibility = if (state == Player.STATE_BUFFERING) View.VISIBLE else View.GONE
+                    if (state == Player.STATE_READY) status.text = "远程视频已连接"
+                    else if (state == Player.STATE_BUFFERING) status.text = "正在缓冲远程视频…"
+                }
+                override fun onPlayerError(error: PlaybackException) {
+                    videoSpinner.visibility = View.GONE
+                    status.text = "视频播放失败：${error.errorCodeName}"
+                }
+                override fun onVideoSizeChanged(videoSize: VideoSize) {
+                    fitVideoLayout(videoSize.width, videoSize.height)
+                }
+            })
+            exo.setMediaItem(MediaItem.fromUri(url))
+            exo.prepare()
+            exo.playWhenReady = true
             watchButton.text = "重新查看"
             playButton.text = "暂停"
             status.text = "正在打开远程视频…"
@@ -469,20 +465,20 @@ class MainActivity : Activity() {
         players.forEach { it.playWhenReady = !playbackPaused }
         playButton.text = if (playbackPaused) "播放" else "暂停"
         status.text = if (playbackPaused) "视频已暂停" else "正在恢复视频…"
-        if (!playbackPaused) players.forEachIndexed { i, p ->
-            if (p.playbackState == Player.STATE_BUFFERING) tileSpinners[i].visibility = View.VISIBLE
+        if (!playbackPaused && players.firstOrNull()?.playbackState == Player.STATE_BUFFERING) {
+            videoSpinner.visibility = View.VISIBLE
         }
     }
 
     private fun stopPlayback() {
         userStopped = true
-        players.forEachIndexed { index, player ->
+        players.forEach { player ->
             player.stop()
-            tileViews.getOrNull(index)?.let { player.clearVideoTextureView(it) }
+            player.clearVideoTextureView(videoView)
             player.release()
         }
         players.clear()
-        tileSpinners.forEach { it.visibility = View.GONE }
+        if (::videoSpinner.isInitialized) videoSpinner.visibility = View.GONE
         currentHlsUrl = null
         playbackPaused = false
         playButton.text = "播放"
@@ -512,9 +508,10 @@ class MainActivity : Activity() {
     }
     override fun onDestroy() {
         handler.removeCallbacks(clock)
+        leaveFullScreen()
         socket?.close(1000, "activity_destroyed"); socket = null
-        players.forEachIndexed { index, player ->
-            tileViews.getOrNull(index)?.let { player.clearVideoTextureView(it) }
+        players.forEach { player ->
+            player.clearVideoTextureView(videoView)
             player.release()
         }
         players.clear()
