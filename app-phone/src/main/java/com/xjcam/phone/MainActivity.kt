@@ -52,6 +52,7 @@ class MainActivity : Activity() {
     private lateinit var videoSpinner: ProgressBar
     private lateinit var videoArea: FrameLayout
     private lateinit var fullScreenButton: Button
+    private lateinit var fullScreenExitButton: Button
     private var isFullScreen = false
     private var previousOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     private var videoWidth = 0
@@ -121,6 +122,8 @@ class MainActivity : Activity() {
             visibility = View.GONE
         }
         videoArea.addView(videoSpinner, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.CENTER))
+        fullScreenExitButton = makeButton("退出全屏") { leaveFullScreen() }.apply { visibility = View.GONE }
+        videoArea.addView(fullScreenExitButton, FrameLayout.LayoutParams(-2, dp(46), Gravity.TOP or Gravity.END))
         installZoom()
         timeView = TextView(this).apply {
             textSize = 12f
@@ -250,6 +253,10 @@ class MainActivity : Activity() {
                 View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
             )
             fullScreenButton.text = "退出全屏"
+            status.visibility = View.GONE
+            boundDevice.visibility = View.GONE
+            bottomBar.visibility = View.GONE
+            fullScreenExitButton.visibility = View.VISIBLE
         } else {
             leaveFullScreen()
         }
@@ -261,6 +268,10 @@ class MainActivity : Activity() {
         requestedOrientation = previousOrientation
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
         if (::fullScreenButton.isInitialized) fullScreenButton.text = "全屏"
+        if (::status.isInitialized) status.visibility = View.VISIBLE
+        if (::boundDevice.isInitialized) boundDevice.visibility = View.VISIBLE
+        if (::bottomBar.isInitialized) bottomBar.visibility = View.VISIBLE
+        if (::fullScreenExitButton.isInitialized) fullScreenExitButton.visibility = View.GONE
     }
 
     override fun onBackPressed() {
