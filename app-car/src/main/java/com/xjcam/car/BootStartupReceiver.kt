@@ -82,7 +82,7 @@ class BootStartupReceiver : BroadcastReceiver() {
             Intent.ACTION_TIME_CHANGED,
             Intent.ACTION_DATE_CHANGED,
             Intent.ACTION_LOCALE_CHANGED,
-            Intent.ACTION_AIRPLANE_MODE
+            Intent.ACTION_AIRPLANE_MODE_CHANGED
         )
 
         private const val ACTION_QUICKBOOT_POWERON = "android.intent.action.QUICKBOOT_POWERON"
