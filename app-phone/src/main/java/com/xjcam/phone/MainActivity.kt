@@ -137,7 +137,7 @@ class MainActivity : Activity() {
         ).apply { setMargins(0, dp(7), dp(7), 0) })
         root.addView(status)
         root.addView(boundDevice)
-        root.addView(videoArea, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(videoArea, LinearLayout.LayoutParams(-1, dp(220)))
 
         bottomBar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -256,6 +256,7 @@ class MainActivity : Activity() {
             status.visibility = View.GONE
             boundDevice.visibility = View.GONE
             bottomBar.visibility = View.GONE
+            videoArea.layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
             fullScreenExitButton.visibility = View.VISIBLE
         } else {
             leaveFullScreen()
@@ -271,6 +272,7 @@ class MainActivity : Activity() {
         if (::status.isInitialized) status.visibility = View.VISIBLE
         if (::boundDevice.isInitialized) boundDevice.visibility = View.VISIBLE
         if (::bottomBar.isInitialized) bottomBar.visibility = View.VISIBLE
+        if (::videoArea.isInitialized) videoArea.layoutParams = LinearLayout.LayoutParams(-1, dp(220))
         if (::fullScreenExitButton.isInitialized) fullScreenExitButton.visibility = View.GONE
     }
 
