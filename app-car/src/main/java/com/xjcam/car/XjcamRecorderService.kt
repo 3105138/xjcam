@@ -109,6 +109,10 @@ class XjcamRecorderService : Service() {
         }
 
         fun stopRecording() = stopRecordingInternal()
+
+        fun requestPairingQr() {
+            sendSocket(JSONObject().put("type", "pairing_create"))
+        }
     }
     private val localBinder = LocalBinder()
 
@@ -499,6 +503,11 @@ class XjcamRecorderService : Service() {
                 val message = runCatching { JSONObject(text) }.getOrNull() ?: return
                 when (message.optString("type")) {
                     "welcome" -> updateStatus("设备已上线，等待手机远程查看")
+                    "pairing_qr" -> sendBroadcast(
+                        Intent(ACTION_PAIRING_QR).setPackage(packageName)
+                            .putExtra(EXTRA_PAIRING_PAYLOAD, message.optString("payload"))
+                    )
+                    "phone_paired" -> updateStatus("手机已成功绑定")
                     "start_push" -> handleStartPush(message)
                     "stop_push" -> handleStopPush(message)
                     "error" -> updateStatus("服务器错误：${message.optString("code")}")
@@ -656,6 +665,8 @@ class XjcamRecorderService : Service() {
         const val ACTION_AUTO_STATUS = "com.xjcam.car.AUTO_STATUS"
         const val ACTION_CAMERA_TAKEOVER = "com.xjcam.car.CAMERA_TAKEOVER"
         const val ACTION_CAMERA_RELEASE = "com.xjcam.car.CAMERA_RELEASE"
+        const val ACTION_PAIRING_QR = "com.xjcam.car.PAIRING_QR"
+        const val EXTRA_PAIRING_PAYLOAD = "pairing_payload"
         const val EXTRA_STATUS = "status"
         const val EXTRA_RECORDING_ACTIVE = "recording_active"
         const val EXTRA_AUTO_STATUS = "auto_status"
