@@ -13,8 +13,11 @@ const RTMP_PUBLISH_USER = process.env.RTMP_PUBLISH_USER ?? '';
 const RTMP_PUBLISH_PASS = process.env.RTMP_PUBLISH_PASS ?? '';
 const WS_PUBLIC_URL = process.env.WS_PUBLIC_URL ?? 'wss://193.112.171.83/ws';
 const PHONE_TOKEN_FILE = '/srv/xjcam/data/phone-tokens.json';
+const DEVICE_REGISTRATION_FILE = '/srv/xjcam/data/device-registrations.json';
 const sessions = new Map();
 const devices = new Map();
+const registeredDevices = new Map();
+const registrationAttempts = new Map();
 const phones = new Map();
 const pairingCodes = new Map();
 const pairedPhoneTokens = new Map();
@@ -46,6 +49,35 @@ function persistPairedPhoneTokens() {
 
 loadPairedPhoneTokens();
 
+function loadRegisteredDevices() {
+  try {
+    const values = JSON.parse(fs.readFileSync(DEVICE_REGISTRATION_FILE, 'utf8'));
+    if (Array.isArray(values)) {
+      for (const item of values) {
+        if (typeof item?.deviceId === 'string' &&
+            typeof item?.installId === 'string' &&
+            typeof item?.secretHash === 'string' &&
+            typeof item?.token === 'string') {
+          registeredDevices.set(item.deviceId, item);
+        }
+      }
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') console.error('Unable to load registered devices:', error.message);
+  }
+}
+
+function persistRegisteredDevices() {
+  fs.mkdirSync(path.dirname(DEVICE_REGISTRATION_FILE), { recursive: true, mode: 0o700 });
+  const temporary = `${DEVICE_REGISTRATION_FILE}.tmp`;
+  fs.writeFileSync(temporary, JSON.stringify(Array.from(registeredDevices.values()), null, 2),
+    { mode: 0o600 });
+  fs.renameSync(temporary, DEVICE_REGISTRATION_FILE);
+  fs.chmodSync(DEVICE_REGISTRATION_FILE, 0o600);
+}
+
+loadRegisteredDevices();
+
 function safeEqual(a, b) {
   const left = Buffer.from(String(a));
   const right = Buffer.from(String(b));
@@ -57,7 +89,11 @@ function send(ws, payload) {
 function safeId(value) {
   return typeof value === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(value);
 }
-function auth(role, token) {
+function auth(role, token, deviceId = '') {
+  if (role === 'device') {
+    const registered = registeredDevices.get(String(deviceId));
+    if (registered && safeEqual(token, registered.token)) return true;
+  }
   const expected = role === 'device' ? DEVICE_TOKEN : PHONE_TOKEN;
   return expected.length >= 24 && safeEqual(token, expected);
 }
@@ -69,7 +105,7 @@ function issuePairingCode(deviceId) {
   }
   const code = crypto.randomBytes(18).toString('base64url');
   const expiresAt = now + 3 * 60 * 1000;
-  pairingCodes.set(code, { deviceId, expiresAt });
+  pairingCodes.set(code, { deviceId, expiresAt, uses: 0, maxUses: 20 });
   return JSON.stringify({
     app: 'xjcam',
     version: 1,
@@ -82,6 +118,68 @@ function issuePairingCode(deviceId) {
 function sessionKey(deviceId) { return `xjcam/${deviceId}/${crypto.randomUUID()}`; }
 
 const server = http.createServer((req, res) => {
+  if (req.url === '/api/device/register' && req.method === 'POST') {
+    const chunks = [];
+    let bytes = 0;
+    let oversized = false;
+    req.on('data', chunk => {
+      bytes += chunk.length;
+      if (bytes > 4096) oversized = true;
+      else chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (oversized) { res.writeHead(413); res.end(); return; }
+      let body;
+      try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+      catch { res.writeHead(400); res.end(JSON.stringify({ error: 'invalid_json' })); return; }
+
+      const installId = typeof body.installId === 'string' ? body.installId : '';
+      const installSecret = typeof body.installSecret === 'string' ? body.installSecret : '';
+      if (!/^[A-Fa-f0-9-]{36}$/.test(installId) || !/^[A-Fa-f0-9]{64}$/.test(installSecret)) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'invalid_install_identity' }));
+        return;
+      }
+
+      const forwarded = String(req.headers['x-forwarded-for'] ?? '').split(',')[0].trim();
+      const ip = forwarded || req.socket.remoteAddress || 'unknown';
+      const now = Date.now();
+      const recent = (registrationAttempts.get(ip) ?? []).filter(time => now - time < 60 * 60 * 1000);
+      if (recent.length >= 20) {
+        res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '3600' });
+        res.end(JSON.stringify({ error: 'registration_rate_limited' }));
+        return;
+      }
+      recent.push(now);
+      registrationAttempts.set(ip, recent);
+
+      const secretHash = crypto.createHash('sha256').update(installSecret).digest('hex');
+      const existing = Array.from(registeredDevices.values()).find(item => item.installId === installId);
+      if (existing) {
+        if (!safeEqual(existing.secretHash, secretHash)) {
+          res.writeHead(403, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'install_identity_conflict' }));
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          deviceId: existing.deviceId,
+          deviceToken: existing.token,
+          wsUrl: WS_PUBLIC_URL
+        }));
+        return;
+      }
+
+      const deviceId = `car-${crypto.randomBytes(12).toString('base64url')}`;
+      const token = crypto.randomBytes(32).toString('hex');
+      registeredDevices.set(deviceId, { installId, deviceId, secretHash, token });
+      persistRegisteredDevices();
+      res.writeHead(201, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ deviceId, deviceToken: token, wsUrl: WS_PUBLIC_URL }));
+    });
+    return;
+  }
+
   if (req.url === '/health' && req.method === 'GET') {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ ok: true, devicesOnline: devices.size, activeSessions: sessions.size }));
@@ -170,7 +268,7 @@ wss.on('connection', ws => {
       let pairedDeviceId = null;
       let newlyIssuedPhoneToken = null;
       if (msg.role === 'device') {
-        if (!auth('device', msg.token)) {
+        if (!auth('device', msg.token, msg.deviceId)) {
           send(ws, { type: 'error', code: 'unauthorized' });
           ws.close(1008, 'unauthorized');
           return;
@@ -187,7 +285,12 @@ wss.on('connection', ws => {
             ws.close(1008, 'pairing_code_invalid_or_expired');
             return;
           }
-          pairingCodes.delete(code);
+          if (pending.uses >= pending.maxUses) {
+            send(ws, { type: 'error', code: 'pairing_code_use_limit' });
+            ws.close(1008, 'pairing_code_use_limit');
+            return;
+          }
+          pending.uses += 1;
           pairedDeviceId = pending.deviceId;
           newlyIssuedPhoneToken = crypto.randomBytes(32).toString('hex');
           pairedPhoneTokens.set(newlyIssuedPhoneToken, pairedDeviceId);
