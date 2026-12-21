@@ -146,6 +146,8 @@ class XjcamRecorderService : Service() {
             }
 
             override fun onConnectionSuccess() {
+                // Remote viewing is rate-limited for the server's 3 Mbps uplink.
+                runCatching { stream?.setVideoBitrateOnFly(REMOTE_VIDEO_BITRATE) }
                 val session = pendingSessionId ?: return
                 activeSessionId = session
                 pendingSessionId = null
@@ -154,6 +156,7 @@ class XjcamRecorderService : Service() {
             }
 
             override fun onConnectionFailed(reason: String) {
+                runCatching { stream?.setVideoBitrateOnFly(VIDEO_BITRATE) }
                 val session = pendingSessionId ?: activeSessionId
                 pendingSessionId = null
                 activeSessionId = null
@@ -167,6 +170,7 @@ class XjcamRecorderService : Service() {
             }
 
             override fun onDisconnect() {
+                runCatching { stream?.setVideoBitrateOnFly(VIDEO_BITRATE) }
                 val session = activeSessionId ?: pendingSessionId
                 activeSessionId = null
                 pendingSessionId = null
@@ -549,7 +553,10 @@ class XjcamRecorderService : Service() {
         pendingSessionId = null
         activeSessionId = null
         val current = stream
-        if (current?.isStreaming == true) runCatching { current.stopStream() }
+        if (current?.isStreaming == true) {
+            runCatching { current.setVideoBitrateOnFly(VIDEO_BITRATE) }
+            runCatching { current.stopStream() }
+        }
         resumeLocalRecording()
         if (session != null) {
             sendSocket(JSONObject().put("type", "push_stopped")
@@ -658,6 +665,7 @@ class XjcamRecorderService : Service() {
         private const val VIDEO_WIDTH = 1280
         private const val VIDEO_HEIGHT = 720
         private const val VIDEO_BITRATE = 2_500_000
+        private const val REMOTE_VIDEO_BITRATE = 1_200_000
         private const val VIDEO_FPS = 25
         private const val CAMERA_HANDOFF_DELAY_MS = 700L
         private const val AUTO_RECORD_POLL_MS = 250L
