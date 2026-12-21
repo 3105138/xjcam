@@ -11,8 +11,8 @@ android {
         applicationId = "com.xjcam.car"
         minSdk = 26
         targetSdk = 34
-        versionCode = 14
-        versionName = "0.4.1-storage-fallback-ecarx-probe"
+        versionCode = 15
+        versionName = "0.4.2-auto-device-pairing"
     }
 
     compileOptions {
