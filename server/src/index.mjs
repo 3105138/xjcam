@@ -397,7 +397,8 @@ wss.on('connection', ws => {
       }
       const path = sessionKey(msg.deviceId);
       const sessionId = crypto.randomUUID();
-      const pushUrl = `${RTMP_PUBLIC_BASE.replace('://', `://${encodeURIComponent(RTMP_PUBLISH_USER)}:${encodeURIComponent(RTMP_PUBLISH_PASS)}@`)}/${path}`;
+      // MediaMTX requires RTMP credentials in query parameters (user/pass), not URL user-info.
+      const pushUrl = `${RTMP_PUBLIC_BASE}/${path}?user=${encodeURIComponent(RTMP_PUBLISH_USER)}&pass=${encodeURIComponent(RTMP_PUBLISH_PASS)}`;
       const hlsUrl = `${HLS_PUBLIC_BASE}/${path}/index.m3u8`;
       const session = { sessionId, deviceId: msg.deviceId, phone: ws, path, hlsUrl, startedAt: Date.now() };
       sessions.set(sessionId, session);
