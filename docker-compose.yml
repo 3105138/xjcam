@@ -7,6 +7,7 @@ services:
       - ./server:/srv/xjcam
     environment:
       PORT: 8080
+      WS_PUBLIC_URL: wss://193.112.171.83/ws
       XJCAM_DEVICE_TOKEN: ${XJCAM_DEVICE_TOKEN:?Set XJCAM_DEVICE_TOKEN in .env}
       XJCAM_PHONE_TOKEN: ${XJCAM_PHONE_TOKEN:?Set XJCAM_PHONE_TOKEN in .env}
       RTMP_PUBLISH_USER: ${RTMP_PUBLISH_USER:?Set RTMP_PUBLISH_USER in .env}
