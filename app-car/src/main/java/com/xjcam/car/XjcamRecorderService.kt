@@ -23,6 +23,7 @@ import com.pedro.common.ConnectChecker
 import com.pedro.encoder.input.sources.audio.NoAudioSource
 import com.pedro.library.base.recording.RecordController
 import com.pedro.library.rtmp.RtmpStream
+import com.pedro.library.util.streamclient.RtmpStreamClient
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -198,6 +199,8 @@ class XjcamRecorderService : Service() {
 
         try {
             val newStream = RtmpStream(this, checker, videoSource, NoAudioSource())
+            // Verify the RTMPS server certificate against the configured IP address.
+            (newStream.getStreamClient() as? RtmpStreamClient)?.setTlsHostVerification(true)
             val videoReady = newStream.prepareVideo(
                 VIDEO_WIDTH, VIDEO_HEIGHT, VIDEO_BITRATE, VIDEO_FPS, 1
             )
