@@ -628,32 +628,6 @@ class XjcamRecorderService : Service() {
             return
         }
         val current = stream ?: return
-        // Parse the credentials from the server-issued RTMPS URL ourselves.
-        // RootEncoder 2.8.x supports setAuthorization(), so do not rely on
-        // URL user-info parsing inside the streaming library.
-        val streamAuth = runCatching {
-            val parsed = java.net.URI(url)
-            val userInfo = parsed.userInfo ?: error("推流地址缺少认证信息")
-            val separator = userInfo.indexOf(':')
-            require(separator > 0 && separator < userInfo.lastIndex) { "推流地址认证信息格式无效" }
-            val endpoint = java.net.URI(
-                parsed.scheme, null, parsed.host, parsed.port,
-                parsed.path, parsed.query, parsed.fragment
-            ).toASCIIString()
-            Triple(endpoint, userInfo.substring(0, separator), userInfo.substring(separator + 1))
-        }.getOrElse {
-            sendSocket(JSONObject().put("type", "push_stopped")
-                .put("sessionId", session).put("reason", "invalid_push_credentials"))
-            updateStatus("服务器推流地址认证信息无效：" + it.message)
-            return
-        }
-        val rtmpClient = current.getStreamClient() as? RtmpStreamClient
-        if (rtmpClient == null) {
-            sendSocket(JSONObject().put("type", "push_stopped")
-                .put("sessionId", session).put("reason", "rtmp_client_unavailable"))
-            updateStatus("无法获取 RTMP 客户端")
-            return
-        }
         // Ignore duplicate requests for the same session. If a different start
         // is already being negotiated, reject it explicitly instead of leaving
         // the phone waiting forever.
@@ -717,9 +691,10 @@ class XjcamRecorderService : Service() {
                 updateStatus("上一次远程推流未能停止，已取消本次启动；请重新点击远程查看")
                 return@postDelayed
             }
+            // Keep MediaMTX's RTMP user/pass query parameters intact.
+            // RootEncoder parses these from the URL and includes them in the RTMP publish request.
             runCatching {
-                rtmpClient.setAuthorization(streamAuth.second, streamAuth.third)
-                current.startStream(streamAuth.first)
+                current.startStream(url)
             }
                 .onFailure {
                     remoteStartInProgress = false
