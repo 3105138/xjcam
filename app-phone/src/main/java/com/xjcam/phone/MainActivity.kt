@@ -123,7 +123,10 @@ class MainActivity : Activity() {
         }
         videoArea.addView(videoSpinner, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.CENTER))
         fullScreenExitButton = makeButton("退出全屏") { leaveFullScreen() }.apply { visibility = View.GONE }
-        videoArea.addView(fullScreenExitButton, FrameLayout.LayoutParams(-2, dp(46), Gravity.TOP or Gravity.END))
+        // Keep the exit control at the bottom-right; the clock remains top-right.
+        videoArea.addView(fullScreenExitButton, FrameLayout.LayoutParams(
+            -2, dp(46), Gravity.BOTTOM or Gravity.END
+        ).apply { setMargins(0, 0, dp(16), dp(16)) })
         installZoom()
         timeView = TextView(this).apply {
             textSize = 12f
@@ -181,11 +184,28 @@ class MainActivity : Activity() {
             val availableH = videoGrid.height
             if (availableW <= 0 || availableH <= 0) return@post
             val ratio = width.toFloat() / height.toFloat()
-            var targetW = availableW
-            var targetH = (targetW / ratio).toInt()
-            if (targetH > availableH) {
-                targetH = availableH
-                targetW = (targetH * ratio).toInt()
+            val containerRatio = availableW.toFloat() / availableH.toFloat()
+            // Normal preview: fit the complete image. Fullscreen: fill the screen
+            // and crop only the excess edges, like a video player in immersive mode.
+            val fillScreen = isFullScreen
+            val targetW: Int
+            val targetH: Int
+            if (fillScreen) {
+                if (ratio >= containerRatio) {
+                    targetH = availableH
+                    targetW = (targetH * ratio).toInt()
+                } else {
+                    targetW = availableW
+                    targetH = (targetW / ratio).toInt()
+                }
+            } else {
+                if (ratio >= containerRatio) {
+                    targetW = availableW
+                    targetH = (targetW / ratio).toInt()
+                } else {
+                    targetH = availableH
+                    targetW = (targetH * ratio).toInt()
+                }
             }
             val lp = FrameLayout.LayoutParams(targetW, targetH, Gravity.CENTER)
             videoView.layoutParams = lp
@@ -258,6 +278,10 @@ class MainActivity : Activity() {
             bottomBar.visibility = View.GONE
             videoArea.layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
             fullScreenExitButton.visibility = View.VISIBLE
+            videoArea.requestLayout()
+            videoGrid.post {
+                if (videoWidth > 0 && videoHeight > 0) fitVideoLayout(videoWidth, videoHeight)
+            }
         } else {
             leaveFullScreen()
         }
@@ -272,7 +296,13 @@ class MainActivity : Activity() {
         if (::status.isInitialized) status.visibility = View.VISIBLE
         if (::boundDevice.isInitialized) boundDevice.visibility = View.VISIBLE
         if (::bottomBar.isInitialized) bottomBar.visibility = View.VISIBLE
-        if (::videoArea.isInitialized) videoArea.layoutParams = LinearLayout.LayoutParams(-1, dp(220))
+        if (::videoArea.isInitialized) {
+            videoArea.layoutParams = LinearLayout.LayoutParams(-1, dp(220))
+            videoArea.requestLayout()
+            videoGrid.post {
+                if (videoWidth > 0 && videoHeight > 0) fitVideoLayout(videoWidth, videoHeight)
+            }
+        }
         if (::fullScreenExitButton.isInitialized) fullScreenExitButton.visibility = View.GONE
     }
 
