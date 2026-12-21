@@ -6,7 +6,9 @@ const PORT = Number(process.env.PORT ?? 8080);
 const DEVICE_TOKEN = process.env.XJCAM_DEVICE_TOKEN ?? '';
 const PHONE_TOKEN = process.env.XJCAM_PHONE_TOKEN ?? '';
 const RTMP_PUBLIC_BASE = (process.env.RTMP_PUBLIC_BASE ?? 'rtmp://127.0.0.1:1935').replace(/\/$/, '');
-const HLS_PUBLIC_BASE = (process.env.HLS_PUBLIC_BASE ?? 'http://127.0.0.1:8888').replace(/\/$/, '');
+const HLS_PUBLIC_BASE = (process.env.HLS_PUBLIC_BASE ?? 'https://127.0.0.1').replace(/\/$/, '');
+const RTMP_PUBLISH_USER = process.env.RTMP_PUBLISH_USER ?? '';
+const RTMP_PUBLISH_PASS = process.env.RTMP_PUBLISH_PASS ?? '';
 const sessions = new Map();
 const devices = new Map();
 const phones = new Map();
@@ -34,6 +36,63 @@ const server = http.createServer((req, res) => {
     res.end(JSON.stringify({ ok: true, devicesOnline: devices.size, activeSessions: sessions.size }));
     return;
   }
+
+  // MediaMTX calls this private endpoint before accepting a publisher or reader.
+  if (req.url === '/mediamtx-auth' && req.method === 'POST') {
+    const chunks = [];
+    let bytes = 0;
+    let oversized = false;
+    req.on('data', chunk => {
+      bytes += chunk.length;
+      if (bytes > 16 * 1024) oversized = true;
+      else chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (oversized) {
+        res.writeHead(413);
+        res.end();
+        return;
+      }
+
+      let body;
+      try {
+        body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      } catch {
+        res.writeHead(400);
+        res.end();
+        return;
+      }
+
+      const requestedPath = typeof body.path === 'string' ? body.path : '';
+      const activeSession = Array.from(sessions.values())
+        .some(session => session.path === requestedPath);
+      const validPath = requestedPath.startsWith('xjcam/');
+      const validPublisher =
+        body.action === 'publish' &&
+        body.protocol === 'rtmp' &&
+        RTMP_PUBLISH_USER.length > 0 &&
+        RTMP_PUBLISH_PASS.length >= 24 &&
+        safeEqual(body.user, RTMP_PUBLISH_USER) &&
+        safeEqual(body.password, RTMP_PUBLISH_PASS) &&
+        validPath &&
+        activeSession;
+      const validReader =
+        body.action === 'read' &&
+        body.protocol === 'hls' &&
+        validPath &&
+        activeSession;
+
+      if (validPublisher || validReader) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{"ok":true}');
+      } else {
+        res.writeHead(401, { 'content-type': 'application/json' });
+        res.end('{"error":"unauthorized"}');
+      }
+    });
+    return;
+  }
+
   res.writeHead(404, { 'content-type': 'application/json' });
   res.end(JSON.stringify({ error: 'not_found' }));
 });
@@ -96,13 +155,13 @@ wss.on('connection', ws => {
       }
       const path = sessionKey(msg.deviceId);
       const sessionId = crypto.randomUUID();
-      const pushUrl = `${RTMP_PUBLIC_BASE}/${path}`;
+      const pushUrl = `${RTMP_PUBLIC_BASE}/${path}?user=${encodeURIComponent(RTMP_PUBLISH_USER)}&pass=${encodeURIComponent(RTMP_PUBLISH_PASS)}`;
       const hlsUrl = `${HLS_PUBLIC_BASE}/${path}/index.m3u8`;
       const session = { sessionId, deviceId: msg.deviceId, phone: ws, path, hlsUrl, startedAt: Date.now() };
       sessions.set(sessionId, session);
       ws.sessionId = sessionId;
       device.sessionId = sessionId;
-      send(device, { type: 'start_push', sessionId, pushUrl, width: 1280, height: 720, bitrateKbps: 2500, fps: 20 });
+      send(device, { type: 'start_push', sessionId, pushUrl, width: 1280, height: 720, bitrateKbps: 1200, fps: 25 });
       send(ws, { type: 'watch_pending', sessionId, deviceId: msg.deviceId, hlsUrl });
       return;
     }
