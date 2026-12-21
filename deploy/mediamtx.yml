@@ -1,13 +1,18 @@
-# MediaMTX receives authenticated RTMP publishing from the car and serves HLS
-# through Caddy. The HLS reader is authorized against an active XJCam session.
+# RTMPS-only publishing. The cert and key are provisioned by Caddy
+# for the public IP and shared read-only through the caddy_data volume.
 logLevel: info
 rtmp: yes
-rtmpAddress: :1935
+rtmpEncryption: strict
+rtmpsAddress: :1936
+rtmpServerKey: /caddy-data/caddy/certificates/acme-v02.api.letsencrypt.org-directory/193.112.171.83/193.112.171.83.key
+rtmpServerCert: /caddy-data/caddy/certificates/acme-v02.api.letsencrypt.org-directory/193.112.171.83/193.112.171.83.crt
+
 hls: yes
 hlsAddress: :8888
 hlsVariant: lowLatency
 hlsSegmentDuration: 1s
 hlsPartDuration: 200ms
+
 authMethod: http
 authHTTPAddress: http://signaling:8080/mediamtx-auth
 paths:
