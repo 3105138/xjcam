@@ -214,6 +214,7 @@ wss.on('connection', ws => {
         ws.role = 'phone';
         ws.phoneId = crypto.randomUUID();
         ws.deviceId = pairedDeviceId;
+        ws.phoneToken = pairedDeviceId ? (newlyIssuedPhoneToken ?? String(msg.token ?? '')) : null;
         phones.set(ws.phoneId, ws);
         const welcome = { type: 'welcome', heartbeatSeconds: 25, protocolVersion: 1 };
         if (newlyIssuedPhoneToken) {
@@ -235,6 +236,13 @@ wss.on('connection', ws => {
     if (ws.role === 'device' && msg.type === 'pairing_create') {
       const payload = issuePairingCode(ws.deviceId);
       send(ws, { type: 'pairing_qr', payload, expiresInSeconds: 180 });
+      return;
+    }
+
+    if (ws.role === 'phone' && msg.type === 'phone_unbind') {
+      if (ws.phoneToken && pairedPhoneTokens.delete(ws.phoneToken)) persistPairedPhoneTokens();
+      send(ws, { type: 'phone_unbound' });
+      ws.close(1000, 'phone_unbound');
       return;
     }
 
