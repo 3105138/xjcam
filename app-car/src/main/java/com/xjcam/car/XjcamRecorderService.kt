@@ -128,12 +128,15 @@ class XjcamRecorderService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_PREVIEW_START -> startPipeline(intent, startRecording = false)
+            ACTION_PREVIEW_START, ACTION_BOOT_START ->
+                startPipeline(intent ?: Intent().putExtra(EXTRA_CAMERA_IDS, "1"), startRecording = false)
             ACTION_START -> startPipeline(intent, startRecording = true)
             ACTION_STOP -> stopEverything()
+            null -> startPipeline(Intent().putExtra(EXTRA_CAMERA_IDS, "1"), startRecording = false)
             else -> if (stream == null) stopSelf()
         }
-        return START_NOT_STICKY
+        // Recreate the background service if Android reclaims its process.
+        return START_STICKY
     }
 
     private fun startPipeline(intent: Intent, startRecording: Boolean) {
