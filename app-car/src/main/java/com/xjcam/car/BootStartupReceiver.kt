@@ -15,6 +15,19 @@ class BootStartupReceiver : BroadcastReceiver() {
         if (intent?.action != Intent.ACTION_BOOT_COMPLETED &&
             intent?.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
 
+        // Start a lightweight companion process first. It dynamically listens for
+        // SCREEN_ON/USER_PRESENT because Android forbids manifest receivers for them.
+        val keepAliveIntent = Intent(context, KeepAliveService::class.java)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(keepAliveIntent)
+            } else {
+                context.startService(keepAliveIntent)
+            }
+        } catch (error: Exception) {
+            Log.e("XJCamBoot", "Keep-alive process startup was blocked: ${error.message}", error)
+        }
+
         val serviceIntent = Intent(context, XjcamRecorderService::class.java).apply {
             action = XjcamRecorderService.ACTION_BOOT_START
             putExtra(XjcamRecorderService.EXTRA_CAMERA_IDS, "1")
