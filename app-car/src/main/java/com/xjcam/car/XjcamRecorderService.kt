@@ -16,6 +16,8 @@ import android.view.Surface
 import org.json.JSONObject
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -45,6 +47,7 @@ class XjcamRecorderService : Service() {
 
     private var stream: RtmpStream? = null
     private var socket: WebSocket? = null
+    private var enrollmentInProgress = false
     private var deviceId: String = ""
     private var pendingSessionId: String? = null
     private var activeSessionId: String? = null
@@ -134,7 +137,7 @@ class XjcamRecorderService : Service() {
         mainHandler.post(vehiclePollTask)
         deviceId = intent.getStringExtra(EXTRA_DEVICE_ID).orEmpty().ifBlank { deviceId }
         if (stream != null) {
-            connectControlSocketIfConfigured(intent)
+            connectControlSocketIfConfigured()
             if (startRecording) startRecordingInternal()
             return
         }
@@ -217,7 +220,7 @@ class XjcamRecorderService : Service() {
                 return
             }
             stream = newStream
-            connectControlSocketIfConfigured(intent)
+            connectControlSocketIfConfigured()
             startPendingPreviewIfReady()
             if (startRecording) {
                 startRecordingInternal()
@@ -251,11 +254,85 @@ class XjcamRecorderService : Service() {
         }
     }
 
-    private fun connectControlSocketIfConfigured(intent: Intent) {
-        if (socket != null) return
-        val wsUrl = intent.getStringExtra(EXTRA_WS_URL).orEmpty().trim()
-        val token = intent.getStringExtra(EXTRA_DEVICE_TOKEN).orEmpty()
-        if (wsUrl.isNotBlank() && token.isNotBlank()) connectControlSocket(wsUrl, token)
+    private fun connectControlSocketIfConfigured() {
+        if (socket != null || enrollmentInProgress) return
+        val prefs = getSharedPreferences(IDENTITY_PREFS, MODE_PRIVATE)
+        val savedDeviceId = prefs.getString(KEY_DEVICE_ID, "").orEmpty()
+        val savedToken = prefs.getString(KEY_DEVICE_TOKEN, "").orEmpty()
+        if (savedDeviceId.isNotBlank() && savedToken.isNotBlank()) {
+            deviceId = savedDeviceId
+            connectControlSocket(SERVER_WS_URL, savedToken)
+            return
+        }
+
+        var installId = prefs.getString(KEY_INSTALL_ID, "").orEmpty()
+        var installSecret = prefs.getString(KEY_INSTALL_SECRET, "").orEmpty()
+        if (installId.isBlank() || installSecret.length != 64) {
+            installId = java.util.UUID.randomUUID().toString()
+            val random = java.security.SecureRandom()
+            val bytes = ByteArray(32)
+            random.nextBytes(bytes)
+            installSecret = bytes.joinToString("") { "%02x".format(it) }
+            prefs.edit()
+                .putString(KEY_INSTALL_ID, installId)
+                .putString(KEY_INSTALL_SECRET, installSecret)
+                .apply()
+        }
+
+        enrollmentInProgress = true
+        updateStatus("正在自动注册车机并连接 XJCam 服务器…")
+        val jsonType = "application/json; charset=utf-8".toMediaType()
+        val payload = JSONObject()
+            .put("installId", installId)
+            .put("installSecret", installSecret)
+            .toString()
+            .toRequestBody(jsonType)
+        val request = Request.Builder().url(SERVER_REGISTER_URL).post(payload).build()
+        httpClient.newCall(request).enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, error: java.io.IOException) {
+                enrollmentInProgress = false
+                updateStatus("自动注册服务器失败，15 秒后重试：" + error.message)
+                scheduleServerReconnect()
+            }
+
+            override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                val responseText = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    enrollmentInProgress = false
+                    updateStatus("服务器自动注册失败：HTTP " + response.code)
+                    scheduleServerReconnect()
+                    return
+                }
+                val result = runCatching { JSONObject(responseText) }.getOrNull()
+                val newDeviceId = result?.optString("deviceId").orEmpty()
+                val newToken = result?.optString("deviceToken").orEmpty()
+                if (newDeviceId.isBlank() || newToken.length < 24) {
+                    enrollmentInProgress = false
+                    updateStatus("服务器返回的车机注册信息无效")
+                    scheduleServerReconnect()
+                    return
+                }
+                prefs.edit()
+                    .putString(KEY_DEVICE_ID, newDeviceId)
+                    .putString(KEY_DEVICE_TOKEN, newToken)
+                    .apply()
+                mainHandler.post {
+                    enrollmentInProgress = false
+                    if (stream == null) return@post
+                    deviceId = newDeviceId
+                    updateStatus("车机注册成功，正在建立服务器连接…")
+                    connectControlSocket(SERVER_WS_URL, newToken)
+                }
+            }
+        })
+    }
+
+    private fun scheduleServerReconnect() {
+        mainHandler.postDelayed({
+            if (stream != null && socket == null && !enrollmentInProgress) {
+                connectControlSocketIfConfigured()
+            }
+        }, SERVER_RECONNECT_DELAY_MS)
     }
 
     private fun configuredSegmentLengthMs(): Long {
@@ -515,11 +592,15 @@ class XjcamRecorderService : Service() {
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                updateStatus("信令连接失败：${t.message}")
+                if (socket === webSocket) socket = null
+                updateStatus("信令连接失败：" + t.message + "，稍后自动重连")
+                scheduleServerReconnect()
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                updateStatus("信令连接已关闭：$reason")
+                if (socket === webSocket) socket = null
+                updateStatus("信令连接已关闭：" + reason + "，稍后自动重连")
+                scheduleServerReconnect()
             }
         })
     }
@@ -674,6 +755,14 @@ class XjcamRecorderService : Service() {
         const val EXTRA_DEVICE_ID = "device_id"
         const val EXTRA_WS_URL = "ws_url"
         const val EXTRA_DEVICE_TOKEN = "device_token"
+        private const val IDENTITY_PREFS = "xjcam_device_identity"
+        private const val KEY_INSTALL_ID = "install_id"
+        private const val KEY_INSTALL_SECRET = "install_secret"
+        private const val KEY_DEVICE_ID = "device_id"
+        private const val KEY_DEVICE_TOKEN = "device_token"
+        private const val SERVER_REGISTER_URL = "https://193.112.171.83/api/device/register"
+        private const val SERVER_WS_URL = "wss://193.112.171.83/ws"
+        private const val SERVER_RECONNECT_DELAY_MS = 15_000L
         private const val CHANNEL_ID = "xjcam_recording"
         private const val NOTIFICATION_ID = 3801
         private const val VIDEO_WIDTH = 1280
