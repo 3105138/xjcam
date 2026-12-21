@@ -232,7 +232,7 @@ class MainActivity : Activity() {
                     }
                     "error" -> runOnUiThread {
                         status.text = when (message.optString("code")) {
-                            "pairing_code_invalid_or_expired" -> "二维码已过期或已使用，请在车机重新生成"
+                            "pairing_code_invalid_or_expired" -> "二维码已过期或达到绑定次数上限，请在车机重新生成"
                             else -> "服务器错误：${message.optString("code")}"
                         }
                     }
