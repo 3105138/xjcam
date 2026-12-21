@@ -22,7 +22,6 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.PlayerView
 import com.google.zxing.integration.android.IntentIntegrator
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -48,7 +47,7 @@ class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private var socket: WebSocket? = null
     private val players = mutableListOf<ExoPlayer>()
-    private val tileViews = mutableListOf<PlayerView>()
+    private val tileViews = mutableListOf<TextureView>()
     private val tileFrames = mutableListOf<FrameLayout>()
     private val tileSpinners = mutableListOf<ProgressBar>()
     private lateinit var status: TextView
@@ -163,12 +162,7 @@ class MainActivity : Activity() {
                 updateTileLayout()
             }
         }
-        val pv = PlayerView(this).apply {
-            useController = false
-            setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
-            setKeepContentOnPlayerReset(true)
-            setShutterBackgroundColor(0xff080b0e.toInt())
-            setUseTextureView(true)
+        val pv = TextureView(this).apply {
             isClickable = false
             isFocusable = false
         }
@@ -227,12 +221,12 @@ class MainActivity : Activity() {
     }
 
     private fun applyTileTransform(index: Int, zoom: Float, panX: Float, panY: Float) {
-        val pv = tileViews.getOrNull(index) ?: return
-        pv.post {
-            val texture = pv.videoSurfaceView as? TextureView ?: return@post
+        val texture = tileViews.getOrNull(index) ?: return
+        texture.post {
             val w = texture.width.toFloat()
             val h = texture.height.toFloat()
             if (w <= 0f || h <= 0f) return@post
+            // Crop the corresponding quadrant from the car's composited 2x2 stream.
             val matrix = Matrix()
             matrix.setScale(2f * zoom, 2f * zoom)
             val col = index % 2
@@ -436,11 +430,11 @@ class MainActivity : Activity() {
             playbackPaused = false
             players.forEach { it.release() }
             players.clear()
-            tileViews.forEach { it.player = null }
+            players.forEach { it.clearVideoSurface() }
             repeat(4) { index ->
                 val exo = ExoPlayer.Builder(this).build()
                 players.add(exo)
-                tileViews[index].player = exo
+                exo.setVideoTextureView(tileViews[index])
                 exo.addListener(object : Player.Listener {
                     override fun onPlaybackStateChanged(state: Int) {
                         tileSpinners[index].visibility = if (state == Player.STATE_BUFFERING) View.VISIBLE else View.GONE
@@ -482,7 +476,7 @@ class MainActivity : Activity() {
         userStopped = true
         players.forEach { it.stop(); it.release() }
         players.clear()
-        tileViews.forEach { it.player = null }
+        players.forEach { it.clearVideoSurface() }
         tileSpinners.forEach { it.visibility = View.GONE }
         currentHlsUrl = null
         playbackPaused = false
