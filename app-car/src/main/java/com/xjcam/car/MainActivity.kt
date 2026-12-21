@@ -160,13 +160,20 @@ class MainActivity : Activity() {
         railContent.addView(railButton("显示手机绑定二维码") { requestPhonePairingQr() })
 
         railContent.addView(label("设备 ID"))
-        deviceIdInput = field("xingjian7-001").apply { setText("xingjian7-001") }
+        val connectionPrefs = getSharedPreferences("xjcam_connection", MODE_PRIVATE)
+        deviceIdInput = field("xingjian7-001").apply {
+            setText(connectionPrefs.getString("device_id", "xingjian7-001"))
+        }
         railContent.addView(deviceIdInput)
         railContent.addView(label("自建 WebSocket 地址"))
-        wsUrlInput = field("wss://your-host/ws")
+        wsUrlInput = field("wss://193.112.171.83/ws").apply {
+            setText(connectionPrefs.getString("ws_url", "wss://193.112.171.83/ws"))
+        }
         railContent.addView(wsUrlInput)
-        railContent.addView(label("车机设备 Token"))
-        tokenInput = field("服务器 .env 中的设备 Token")
+        railContent.addView(label("车机设备 Token（首次配置）"))
+        tokenInput = field("粘贴服务器设备 Token").apply {
+            setText(connectionPrefs.getString("device_token", ""))
+        }
         tokenInput.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
         railContent.addView(tokenInput)
 
@@ -436,12 +443,22 @@ class MainActivity : Activity() {
         if (recordingActive) stopRecording() else startRecorder()
     }
 
-    private fun serviceIntent(action: String) = Intent(this, XjcamRecorderService::class.java).apply {
-        this.action = action
-        putExtra(XjcamRecorderService.EXTRA_CAMERA_IDS, "1")
-        putExtra(XjcamRecorderService.EXTRA_DEVICE_ID, deviceIdInput.text.toString().trim())
-        putExtra(XjcamRecorderService.EXTRA_WS_URL, wsUrlInput.text.toString().trim())
-        putExtra(XjcamRecorderService.EXTRA_DEVICE_TOKEN, tokenInput.text.toString())
+    private fun serviceIntent(action: String): Intent {
+        val deviceId = deviceIdInput.text.toString().trim()
+        val wsUrl = wsUrlInput.text.toString().trim()
+        val token = tokenInput.text.toString()
+        getSharedPreferences("xjcam_connection", MODE_PRIVATE).edit()
+            .putString("device_id", deviceId)
+            .putString("ws_url", wsUrl)
+            .putString("device_token", token)
+            .apply()
+        return Intent(this, XjcamRecorderService::class.java).apply {
+            this.action = action
+            putExtra(XjcamRecorderService.EXTRA_CAMERA_IDS, "1")
+            putExtra(XjcamRecorderService.EXTRA_DEVICE_ID, deviceId)
+            putExtra(XjcamRecorderService.EXTRA_WS_URL, wsUrl)
+            putExtra(XjcamRecorderService.EXTRA_DEVICE_TOKEN, token)
+        }
     }
 
     private fun bindRecorderService() {
