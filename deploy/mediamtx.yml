@@ -1,5 +1,5 @@
-# MediaMTX receives the car app's RTMP publisher and exposes HLS for phones.
-# Put this behind TLS/reverse proxy before exposing it to the public internet.
+# MediaMTX receives authenticated RTMP publishing from the car and serves HLS
+# through Caddy. The HLS reader is authorized against an active XJCam session.
 logLevel: info
 rtmp: yes
 rtmpAddress: :1935
@@ -8,5 +8,7 @@ hlsAddress: :8888
 hlsVariant: lowLatency
 hlsSegmentDuration: 1s
 hlsPartDuration: 200ms
+authMethod: http
+authHTTPAddress: http://signaling:8080/mediamtx-auth
 paths:
   all_others: {}
