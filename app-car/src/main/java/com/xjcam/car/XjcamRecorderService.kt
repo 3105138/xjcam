@@ -51,6 +51,10 @@ class XjcamRecorderService : Service() {
     private var deviceId: String = ""
     private var pendingSessionId: String? = null
     private var activeSessionId: String? = null
+    // Guard RootEncoder against overlapping startStream() calls, including
+    // different signaling sessions arriving before its callbacks complete.
+    private var remoteStartInProgress = false
+    private var remoteStopInProgress = false
     private var ignoreNextRemoteDisconnect = false
     private var localRecordingPausedForRemote = false
     private var statusText = "准备中"
@@ -155,6 +159,8 @@ class XjcamRecorderService : Service() {
             }
 
             override fun onConnectionSuccess() {
+                remoteStartInProgress = false
+                remoteStopInProgress = false
                 // Remote viewing is rate-limited for the server's 3 Mbps uplink.
                 runCatching { stream?.setVideoBitrateOnFly(REMOTE_VIDEO_BITRATE) }
                 val session = pendingSessionId ?: return
@@ -165,6 +171,8 @@ class XjcamRecorderService : Service() {
             }
 
             override fun onConnectionFailed(reason: String) {
+                remoteStartInProgress = false
+                remoteStopInProgress = false
                 runCatching { stream?.setVideoBitrateOnFly(VIDEO_BITRATE) }
                 val session = pendingSessionId ?: activeSessionId
                 pendingSessionId = null
@@ -179,6 +187,8 @@ class XjcamRecorderService : Service() {
             }
 
             override fun onDisconnect() {
+                remoteStartInProgress = false
+                remoteStopInProgress = false
                 if (ignoreNextRemoteDisconnect) {
                     ignoreNextRemoteDisconnect = false
                     return
@@ -618,12 +628,23 @@ class XjcamRecorderService : Service() {
             return
         }
         val current = stream ?: return
+        // A start request is idempotent while the same or another session is already
+        // starting/streaming. Never invoke RootEncoder startStream() concurrently.
         if (activeSessionId == session || pendingSessionId == session) return
+        if (remoteStartInProgress || current.isStreaming || activeSessionId != null) {
+            if (activeSessionId != null && activeSessionId != session) {
+                sendSocket(JSONObject().put("type", "push_stopped")
+                    .put("sessionId", session).put("reason", "device_stream_already_active"))
+            } else {
+                updateStatus("远程推流正在启动，请勿重复启动")
+            }
+            return
+        }
 
-        // A previous RTMP connection can outlive its signaling session (for example,
-        // after a phone reconnect). Retire that publisher before starting a new one.
+        // A previous RTMP connection can outlive its signaling session. Only
+        // restart after the old publisher has actually stopped.
         val previousSession = activeSessionId ?: pendingSessionId
-        val mustStopExistingStream = current.isStreaming
+        val mustStopExistingStream = current.isStreaming || remoteStopInProgress
         if (previousSession != null) {
             activeSessionId = null
             pendingSessionId = null
@@ -643,6 +664,8 @@ class XjcamRecorderService : Service() {
         }
 
         pendingSessionId = session
+        remoteStartInProgress = true
+        remoteStopInProgress = false
         if (current.isRecording && !localRecordingPausedForRemote) {
             current.pauseRecord()
             localRecordingPausedForRemote = true
@@ -652,8 +675,19 @@ class XjcamRecorderService : Service() {
             if (pendingSessionId != session) return@postDelayed
             // The old connection's disconnect callback is intentionally ignored.
             ignoreNextRemoteDisconnect = false
+            // Re-check immediately before entering RootEncoder; callbacks and
+            // signaling messages are serialized on the main thread.
+            if (current.isStreaming) {
+                remoteStartInProgress = false
+                activeSessionId = session
+                pendingSessionId = null
+                sendSocket(JSONObject().put("type", "push_started").put("sessionId", session))
+                updateStatus("检测到远程推流已运行，复用当前连接")
+                return@postDelayed
+            }
             runCatching { current.startStream(url) }
                 .onFailure {
+                    remoteStartInProgress = false
                     pendingSessionId = null
                     resumeLocalRecording()
                     sendBroadcast(Intent(ACTION_CAMERA_RELEASE).setPackage(packageName))
@@ -676,8 +710,13 @@ class XjcamRecorderService : Service() {
         activeSessionId = null
         val current = stream
         if (current?.isStreaming == true) {
+            remoteStopInProgress = true
+            remoteStartInProgress = false
             runCatching { current.setVideoBitrateOnFly(VIDEO_BITRATE) }
             runCatching { current.stopStream() }
+        } else {
+            remoteStopInProgress = false
+            remoteStartInProgress = false
         }
         resumeLocalRecording()
         if (session != null) {
