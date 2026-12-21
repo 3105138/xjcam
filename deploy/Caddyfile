@@ -15,6 +15,11 @@
         reverse_proxy signaling:8080
     }
 
+    @device_api path /api/*
+    handle @device_api {
+        reverse_proxy signaling:8080
+    }
+
     # HLS is only exposed through HTTPS; MediaMTX port 8888 stays private.
     handle {
         reverse_proxy mediamtx:8888
