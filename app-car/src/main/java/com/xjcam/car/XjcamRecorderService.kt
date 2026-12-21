@@ -51,6 +51,7 @@ class XjcamRecorderService : Service() {
     private var deviceId: String = ""
     private var pendingSessionId: String? = null
     private var activeSessionId: String? = null
+    private var ignoreNextRemoteDisconnect = false
     private var localRecordingPausedForRemote = false
     private var statusText = "准备中"
     private var segmentFile: File? = null
@@ -178,6 +179,10 @@ class XjcamRecorderService : Service() {
             }
 
             override fun onDisconnect() {
+                if (ignoreNextRemoteDisconnect) {
+                    ignoreNextRemoteDisconnect = false
+                    return
+                }
                 runCatching { stream?.setVideoBitrateOnFly(VIDEO_BITRATE) }
                 val session = activeSessionId ?: pendingSessionId
                 activeSessionId = null
@@ -614,15 +619,39 @@ class XjcamRecorderService : Service() {
         }
         val current = stream ?: return
         if (activeSessionId == session || pendingSessionId == session) return
-        if (activeSessionId != null || pendingSessionId != null) stopCurrentRemote("replaced")
+
+        // A previous RTMP connection can outlive its signaling session (for example,
+        // after a phone reconnect). Retire that publisher before starting a new one.
+        val previousSession = activeSessionId ?: pendingSessionId
+        val mustStopExistingStream = current.isStreaming
+        if (previousSession != null) {
+            activeSessionId = null
+            pendingSessionId = null
+            sendSocket(JSONObject().put("type", "push_stopped")
+                .put("sessionId", previousSession).put("reason", "replaced"))
+        }
+        if (mustStopExistingStream) {
+            ignoreNextRemoteDisconnect = true
+            runCatching { current.stopStream() }
+                .onFailure {
+                    ignoreNextRemoteDisconnect = false
+                    sendSocket(JSONObject().put("type", "push_stopped")
+                        .put("sessionId", session).put("reason", "previous_stream_stop_failed"))
+                    updateStatus("无法停止上一次 RTMP 推流：" + it.message)
+                    return
+                }
+        }
+
         pendingSessionId = session
-        if (current.isRecording) {
+        if (current.isRecording && !localRecordingPausedForRemote) {
             current.pauseRecord()
             localRecordingPausedForRemote = true
         }
         sendBroadcast(Intent(ACTION_CAMERA_TAKEOVER).setPackage(packageName))
         mainHandler.postDelayed({
             if (pendingSessionId != session) return@postDelayed
+            // The old connection's disconnect callback is intentionally ignored.
+            ignoreNextRemoteDisconnect = false
             runCatching { current.startStream(url) }
                 .onFailure {
                     pendingSessionId = null
@@ -632,7 +661,7 @@ class XjcamRecorderService : Service() {
                         .put("sessionId", session).put("reason", it.message ?: "start_failed"))
                     updateStatus("启动 RTMP 推流失败：" + it.message)
                 }
-        }, CAMERA_HANDOFF_DELAY_MS)
+        }, if (mustStopExistingStream) REMOTE_STREAM_RESTART_DELAY_MS else CAMERA_HANDOFF_DELAY_MS)
     }
 
     private fun handleStopPush(message: JSONObject) {
@@ -771,6 +800,7 @@ class XjcamRecorderService : Service() {
         private const val REMOTE_VIDEO_BITRATE = 1_200_000
         private const val VIDEO_FPS = 25
         private const val CAMERA_HANDOFF_DELAY_MS = 700L
+        private const val REMOTE_STREAM_RESTART_DELAY_MS = 1_500L
         private const val AUTO_RECORD_POLL_MS = 250L
     }
 }
