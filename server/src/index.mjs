@@ -352,8 +352,10 @@ wss.on('connection', ws => {
     if (ws.role === 'phone' && msg.type === 'watch_start') {
       const activeSession = sessions.get(ws.sessionId);
       if (activeSession) {
-        send(devices.get(activeSession.deviceId), { type: 'stop_push', sessionId: activeSession.sessionId, reason: 'switch_device' });
+        const previousDevice = devices.get(activeSession.deviceId);
+        send(previousDevice, { type: 'stop_push', sessionId: activeSession.sessionId, reason: 'switch_device' });
         sessions.delete(activeSession.sessionId);
+        if (previousDevice?.sessionId === activeSession.sessionId) previousDevice.sessionId = undefined;
       }
       if (!safeId(msg.deviceId)) { send(ws, { type: 'error', code: 'invalid_device_id' }); return; }
       if (ws.deviceId && ws.deviceId !== msg.deviceId) {
@@ -363,6 +365,11 @@ wss.on('connection', ws => {
       const device = devices.get(msg.deviceId);
       if (!device || device.readyState !== WebSocket.OPEN) {
         send(ws, { type: 'watch_error', code: 'device_offline', deviceId: msg.deviceId });
+        return;
+      }
+      const currentDeviceSession = sessions.get(device.sessionId);
+      if (currentDeviceSession && currentDeviceSession.phone !== ws) {
+        send(ws, { type: 'watch_error', code: 'device_busy', deviceId: msg.deviceId });
         return;
       }
       const path = sessionKey(msg.deviceId);
@@ -381,8 +388,10 @@ wss.on('connection', ws => {
     if (ws.role === 'phone' && msg.type === 'watch_stop') {
       const session = sessions.get(ws.sessionId);
       if (session) {
-        send(devices.get(session.deviceId), { type: 'stop_push', sessionId: session.sessionId, reason: 'phone_requested' });
+        const device = devices.get(session.deviceId);
+        send(device, { type: 'stop_push', sessionId: session.sessionId, reason: 'phone_requested' });
         sessions.delete(session.sessionId);
+        if (device?.sessionId === session.sessionId) device.sessionId = undefined;
       }
       ws.sessionId = undefined;
       send(ws, { type: 'watch_stopped' });
@@ -400,6 +409,7 @@ wss.on('connection', ws => {
       if (session && session.deviceId === ws.deviceId) {
         send(session.phone, { type: 'watch_stopped', sessionId: msg.sessionId, reason: msg.reason ?? 'device_stopped' });
         sessions.delete(msg.sessionId);
+        if (ws.sessionId === msg.sessionId) ws.sessionId = undefined;
       }
       return;
     }
@@ -421,8 +431,10 @@ wss.on('connection', ws => {
       phones.delete(ws.phoneId);
       const session = sessions.get(ws.sessionId);
       if (session) {
-        send(devices.get(session.deviceId), { type: 'stop_push', sessionId: session.sessionId, reason: 'phone_disconnected' });
+        const device = devices.get(session.deviceId);
+        send(device, { type: 'stop_push', sessionId: session.sessionId, reason: 'phone_disconnected' });
         sessions.delete(session.sessionId);
+        if (device?.sessionId === session.sessionId) device.sessionId = undefined;
       }
     }
   });
