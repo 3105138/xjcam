@@ -188,7 +188,7 @@ class MainActivity : Activity() {
         installZoom(pv, index)
     }
 
-    private fun installZoom(view: PlayerView, index: Int) {
+    private fun installZoom(view: TextureView, index: Int) {
         var zoom = 1f
         var panX = 0f
         var panY = 0f
