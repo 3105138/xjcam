@@ -428,9 +428,11 @@ class MainActivity : Activity() {
         runCatching {
             userStopped = false
             playbackPaused = false
-            players.forEach { it.release() }
+            players.forEachIndexed { index, player ->
+                tileViews.getOrNull(index)?.let { player.clearVideoTextureView(it) }
+                player.release()
+            }
             players.clear()
-            players.forEach { it.clearVideoSurface() }
             repeat(4) { index ->
                 val exo = ExoPlayer.Builder(this).build()
                 players.add(exo)
@@ -474,9 +476,12 @@ class MainActivity : Activity() {
 
     private fun stopPlayback() {
         userStopped = true
-        players.forEach { it.stop(); it.release() }
+        players.forEachIndexed { index, player ->
+            player.stop()
+            tileViews.getOrNull(index)?.let { player.clearVideoTextureView(it) }
+            player.release()
+        }
         players.clear()
-        players.forEach { it.clearVideoSurface() }
         tileSpinners.forEach { it.visibility = View.GONE }
         currentHlsUrl = null
         playbackPaused = false
@@ -508,8 +513,11 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         handler.removeCallbacks(clock)
         socket?.close(1000, "activity_destroyed"); socket = null
-        players.forEach { it.release() }; players.clear()
-        tileViews.forEach { it.player = null }
+        players.forEachIndexed { index, player ->
+            tileViews.getOrNull(index)?.let { player.clearVideoTextureView(it) }
+            player.release()
+        }
+        players.clear()
         httpClient.dispatcher.executorService.shutdown()
         super.onDestroy()
     }
