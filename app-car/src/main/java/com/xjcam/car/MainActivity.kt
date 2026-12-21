@@ -2,6 +2,8 @@ package com.xjcam.car
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
+import android.graphics.Bitmap
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -23,10 +25,15 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import org.json.JSONObject
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.MultiFormatWriter
+import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 
 /** Landscape car UI. Live preview and recording share one CameraStripVideoSource pipeline. */
 class MainActivity : Activity() {
@@ -84,6 +91,11 @@ class MainActivity : Activity() {
                     if (previewEnabled && !recordingActive) {
                         mainHandler.postDelayed({ startSharedPreviewIfReady() }, CAMERA_REOPEN_DELAY_MS)
                     }
+                }
+                XjcamRecorderService.ACTION_PAIRING_QR -> {
+                    val payload = intent.getStringExtra(XjcamRecorderService.EXTRA_PAIRING_PAYLOAD).orEmpty()
+                    if (payload.isNotBlank()) showPhonePairingQr(payload)
+                    else statusView.text = "服务器没有返回绑定二维码，请检查连接"
                 }
                 XjcamRecorderService.ACTION_STATUS -> {
                     val message = intent.getStringExtra(XjcamRecorderService.EXTRA_STATUS) ?: "运行中"
@@ -145,6 +157,7 @@ class MainActivity : Activity() {
         railContent.addView(railButton("设置") {
             startActivity(Intent(this, SettingsActivity::class.java))
         })
+        railContent.addView(railButton("显示手机绑定二维码") { requestPhonePairingQr() })
 
         railContent.addView(label("设备 ID"))
         deviceIdInput = field("xingjian7-001").apply { setText("xingjian7-001") }
@@ -249,6 +262,60 @@ class MainActivity : Activity() {
             leftMargin = left
             topMargin = top
         })
+    }
+
+    private fun requestPhonePairingQr() {
+        val binder = recorderBinder
+        if (!serviceBound || binder == null) {
+            statusView.text = "请先完成摄像头扫描，并等待车机显示设备已上线"
+            return
+        }
+        binder.requestPairingQr()
+        statusView.text = "正在生成手机绑定二维码…"
+    }
+
+    private fun showPhonePairingQr(payload: String) {
+        try {
+            val hints = mapOf(
+                EncodeHintType.MARGIN to 1,
+                EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M
+            )
+            val matrix = MultiFormatWriter().encode(payload, BarcodeFormat.QR_CODE, 640, 640, hints)
+            val width = matrix.width
+            val height = matrix.height
+            val pixels = IntArray(width * height) { index ->
+                if (matrix[index % width, index / width]) android.graphics.Color.BLACK
+                else android.graphics.Color.WHITE
+            }
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            bitmap.setPixels(pixels, 0, width, 0, 0, width, height)
+
+            val content = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(18), dp(12), dp(18), dp(8))
+                addView(TextView(this@MainActivity).apply {
+                    text = "使用手机 XJCam 扫描此二维码即可绑定。二维码 3 分钟有效，只能使用一次。"
+                    textSize = 14f
+                    setTextColor(android.graphics.Color.DKGRAY)
+                })
+                addView(ImageView(this@MainActivity).apply {
+                    setImageBitmap(bitmap)
+                    adjustViewBounds = true
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                }, LinearLayout.LayoutParams(dp(280), dp(280)).apply {
+                    gravity = android.view.Gravity.CENTER
+                    topMargin = dp(8)
+                })
+            }
+            AlertDialog.Builder(this)
+                .setTitle("手机扫码绑定")
+                .setView(content)
+                .setPositiveButton("关闭", null)
+                .show()
+            statusView.text = "绑定二维码已生成，请使用手机 XJCam 扫码"
+        } catch (error: Exception) {
+            statusView.text = "生成绑定二维码失败：${error.message}"
+        }
     }
 
     private fun scanCameras() {
@@ -426,6 +493,7 @@ class MainActivity : Activity() {
             addAction(XjcamRecorderService.ACTION_RECORDING_STATE)
             addAction(XjcamRecorderService.ACTION_CAMERA_TAKEOVER)
             addAction(XjcamRecorderService.ACTION_CAMERA_RELEASE)
+            addAction(XjcamRecorderService.ACTION_PAIRING_QR)
         }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(serviceReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         else {
