@@ -38,6 +38,7 @@ class MainActivity : Activity() {
     private var currentDeviceId: String = ""
     private var currentServerUrl: String = ""
     private var pendingPairingCode: String? = null
+    private var serverAuthenticated = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -169,6 +170,7 @@ class MainActivity : Activity() {
     ) {
         socket?.close(1000, "reconnect")
         socket = null
+        serverAuthenticated = false
         val request = runCatching { Request.Builder().url(url).build() }.getOrElse {
             status.text = "服务器地址无效：${it.message}"
             return
@@ -193,6 +195,7 @@ class MainActivity : Activity() {
                 val message = runCatching { JSONObject(text) }.getOrNull() ?: return
                 when (message.optString("type")) {
                     "welcome" -> {
+                        serverAuthenticated = true
                         val issuedToken = message.optString("phoneToken")
                         if (issuedToken.isNotBlank()) {
                             preferences.edit()
@@ -232,7 +235,12 @@ class MainActivity : Activity() {
                     }
                     "watch_stopped" -> runOnUiThread {
                         stopPlayback()
-                        status.text = "远程查看已停止"
+                        val reason = message.optString("reason")
+                        status.text = if (reason.isNotBlank()) {
+                            "远程视频已停止：$reason"
+                        } else {
+                            "远程查看已停止"
+                        }
                     }
                     "error" -> runOnUiThread {
                         status.text = when (message.optString("code")) {
@@ -244,11 +252,13 @@ class MainActivity : Activity() {
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                serverAuthenticated = false
                 runOnUiThread { status.text = "连接服务器失败：${t.message}" }
                 if (socket === webSocket) socket = null
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                serverAuthenticated = false
                 runOnUiThread { status.text = "服务器连接已关闭：$reason" }
                 if (socket === webSocket) socket = null
             }
@@ -256,10 +266,31 @@ class MainActivity : Activity() {
     }
 
     private fun requestWatch() {
-        if (socket == null || currentDeviceId.isBlank()) {
-            status.text = "请先扫码绑定车机"
+        if (currentDeviceId.isBlank()) {
+            val savedUrl = preferences.getString(KEY_SERVER_URL, "").orEmpty()
+            val savedDeviceId = preferences.getString(KEY_DEVICE_ID, "").orEmpty()
+            val savedToken = preferences.getString(KEY_PHONE_TOKEN, "").orEmpty()
+            if (savedUrl.isBlank() || savedDeviceId.isBlank() || savedToken.isBlank()) {
+                status.text = "尚未绑定车机，请先扫码绑定一次"
+                return
+            }
+            currentServerUrl = savedUrl
+            currentDeviceId = savedDeviceId
+        }
+
+        if (socket == null || !serverAuthenticated) {
+            val savedUrl = preferences.getString(KEY_SERVER_URL, currentServerUrl).orEmpty()
+            val savedToken = preferences.getString(KEY_PHONE_TOKEN, "").orEmpty()
+            if (savedUrl.isBlank() || savedToken.isBlank()) {
+                status.text = "绑定凭证不存在，请扫码绑定一次"
+                return
+            }
+            status.text = "正在恢复已保存的绑定并连接服务器…"
+            connectServer(savedUrl, currentDeviceId, pairingCode = null,
+                phoneToken = savedToken, autoWatch = true)
             return
         }
+
         send(JSONObject().put("type", "watch_start").put("deviceId", currentDeviceId))
         status.text = "已请求车机开始推流…"
     }
