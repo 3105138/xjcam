@@ -261,6 +261,7 @@ class MainActivity : Activity() {
     }
 
     private fun clearBinding() {
+        socket?.send(JSONObject().put("type", "phone_unbind").toString())
         socket?.close(1000, "phone_unbound")
         socket = null
         stopPlayback()
