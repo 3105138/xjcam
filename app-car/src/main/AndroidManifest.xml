@@ -1,3 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-permission android:name="android.permission.CAMERA" />
@@ -10,6 +11,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <application
         android:allowBackup="false"
         android:requestLegacyExternalStorage="true"
@@ -20,11 +22,49 @@
             android:name=".BootStartupReceiver"
             android:enabled="true"
             android:exported="true">
-            <intent-filter>
+            <intent-filter android:priority="1000">
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.SCREEN_ON" />
+                <action android:name="android.intent.action.SCREEN_OFF" />
+                <action android:name="android.intent.action.USER_PRESENT" />
+                <action android:name="android.intent.action.USER_UNLOCKED" />
+                <action android:name="android.intent.action.DREAMING_STOPPED" />
+
+                <!-- Geely / Ecarx head-unit wake and resume broadcasts observed in LingShi 3.0.38. -->
+                <action android:name="com.ecarx.intent.action.SYSTEM_READY" />
+                <action android:name="com.ecarx.systemui.SYSTEM_UI_READY" />
+                <action android:name="com.ecarx.intent.action.STR_RESUME" />
+                <action android:name="com.ecarx.intent.action.WAKEUP" />
+                <action android:name="com.ecarx.intent.action.POWER_ON" />
+                <action android:name="com.ecarx.intent.action.ACC_ON" />
+                <action android:name="com.ecarx.intent.action.IGN_ON" />
+                <action android:name="ecarx.intent.action.DISPLAY_ON" />
+                <action android:name="com.geely.intent.action.SYSTEM_READY" />
+                <action android:name="com.geely.intent.action.WAKEUP" />
+                <action android:name="com.lynkco.intent.action.SYSTEM_READY" />
+                <action android:name="com.lynkco.intent.action.STR_RESUME" />
+                <action android:name="com.lynkco.intent.action.WAKEUP" />
+
+                <action android:name="android.intent.action.ACTION_POWER_CONNECTED" />
+                <action android:name="android.intent.action.ACTION_POWER_DISCONNECTED" />
+                <action android:name="android.intent.action.BATTERY_LOW" />
+                <action android:name="android.intent.action.BATTERY_OKAY" />
+                <action android:name="android.bluetooth.adapter.action.STATE_CHANGED" />
+                <action android:name="android.bluetooth.adapter.action.CONNECTION_STATE_CHANGED" />
+                <action android:name="android.bluetooth.device.action.ACL_CONNECTED" />
+                <action android:name="android.bluetooth.device.action.ACL_DISCONNECTED" />
+                <action android:name="android.net.conn.CONNECTIVITY_CHANGE" />
+                <action android:name="android.net.wifi.STATE_CHANGE" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.DATE_CHANGED" />
+                <action android:name="android.intent.action.LOCALE_CHANGED" />
+                <action android:name="android.intent.action.AIRPLANE_MODE" />
             </intent-filter>
         </receiver>
+
         <activity
             android:name=".SettingsActivity"
             android:exported="false" />
@@ -42,10 +82,13 @@
             android:enabled="true"
             android:exported="false"
             android:process=":core"
-            android:foregroundServiceType="connectedDevice" />
+            android:stopWithTask="false"
+            android:foregroundServiceType="camera|connectedDevice" />
         <service
             android:name=".XjcamRecorderService"
+            android:enabled="true"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="camera" />
     </application>
 </manifest>

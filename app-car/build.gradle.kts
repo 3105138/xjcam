@@ -11,8 +11,8 @@ android {
         applicationId = "com.xjcam.car"
         minSdk = 26
         targetSdk = 34
-        versionCode = 15
-        versionName = "0.4.2-auto-device-pairing"
+        versionCode = 16
+        versionName = "0.4.3-lingzhi-keepalive"
     }
 
     compileOptions {
@@ -25,11 +25,11 @@ kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.fromTarget("17"))
     }
-
 }
 
 dependencies {
     implementation("com.github.pedroSG94.RootEncoder:library:2.8.2")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.google.zxing:core:3.5.3")
+    implementation("androidx.work:work-runtime:2.12.0")
 }

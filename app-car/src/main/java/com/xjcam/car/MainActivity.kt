@@ -118,7 +118,12 @@ class MainActivity : Activity() {
         requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         buildUi()
         registerServiceReceiver()
+
+        // Register the persistent WorkManager watchdog on the first foreground launch.
+        KeepAliveScheduler.ensureWatchdogScheduled(this)
+
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            KeepAliveScheduler.onCameraPermissionGranted(this)
             scanCameras()
         } else {
             requestPermissions(arrayOf(Manifest.permission.CAMERA), REQUEST_CAMERA)
@@ -532,6 +537,7 @@ class MainActivity : Activity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQUEST_CAMERA && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            KeepAliveScheduler.onCameraPermissionGranted(this)
             scanCameras()
         } else if (requestCode == REQUEST_CAMERA) {
             statusView.text = "未授予摄像头权限，无法访问车机摄像头"
