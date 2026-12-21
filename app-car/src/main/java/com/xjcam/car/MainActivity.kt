@@ -39,9 +39,6 @@ import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 class MainActivity : Activity() {
     private lateinit var statusView: TextView
     private lateinit var reportView: TextView
-    private lateinit var deviceIdInput: EditText
-    private lateinit var wsUrlInput: EditText
-    private lateinit var tokenInput: EditText
     private lateinit var previewContainer: FrameLayout
     private lateinit var previewToggleButton: Button
     private lateinit var recordToggleButton: Button
@@ -159,23 +156,13 @@ class MainActivity : Activity() {
         })
         railContent.addView(railButton("显示手机绑定二维码") { requestPhonePairingQr() })
 
-        railContent.addView(label("设备 ID"))
-        val connectionPrefs = getSharedPreferences("xjcam_connection", MODE_PRIVATE)
-        deviceIdInput = field("xingjian7-001").apply {
-            setText(connectionPrefs.getString("device_id", "xingjian7-001"))
-        }
-        railContent.addView(deviceIdInput)
-        railContent.addView(label("自建 WebSocket 地址"))
-        wsUrlInput = field("wss://193.112.171.83/ws").apply {
-            setText(connectionPrefs.getString("ws_url", "wss://193.112.171.83/ws"))
-        }
-        railContent.addView(wsUrlInput)
-        railContent.addView(label("车机设备 Token（首次配置）"))
-        tokenInput = field("粘贴服务器设备 Token").apply {
-            setText(connectionPrefs.getString("device_token", ""))
-        }
-        tokenInput.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
-        railContent.addView(tokenInput)
+        railContent.addView(label("远程连接"))
+        railContent.addView(TextView(this).apply {
+            text = "服务器地址和设备身份由软件自动配置。首次启动联网后会自动注册，成功后即可生成二维码绑定手机。"
+            textSize = 11f
+            setTextColor(0xFFB9C5CE.toInt())
+            setPadding(0, dp(4), 0, dp(10))
+        })
 
         railContent.addView(railButton("重新扫描摄像头") { scanCameras() })
         railContent.addView(railButton("复制诊断报告") {
@@ -444,20 +431,9 @@ class MainActivity : Activity() {
     }
 
     private fun serviceIntent(action: String): Intent {
-        val deviceId = deviceIdInput.text.toString().trim()
-        val wsUrl = wsUrlInput.text.toString().trim()
-        val token = tokenInput.text.toString()
-        getSharedPreferences("xjcam_connection", MODE_PRIVATE).edit()
-            .putString("device_id", deviceId)
-            .putString("ws_url", wsUrl)
-            .putString("device_token", token)
-            .apply()
         return Intent(this, XjcamRecorderService::class.java).apply {
             this.action = action
             putExtra(XjcamRecorderService.EXTRA_CAMERA_IDS, "1")
-            putExtra(XjcamRecorderService.EXTRA_DEVICE_ID, deviceId)
-            putExtra(XjcamRecorderService.EXTRA_WS_URL, wsUrl)
-            putExtra(XjcamRecorderService.EXTRA_DEVICE_TOKEN, token)
         }
     }
 
