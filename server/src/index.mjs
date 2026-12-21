@@ -1,5 +1,7 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { WebSocketServer, WebSocket } from 'ws';
 
 const PORT = Number(process.env.PORT ?? 8080);
@@ -9,9 +11,40 @@ const RTMP_PUBLIC_BASE = (process.env.RTMP_PUBLIC_BASE ?? 'rtmp://127.0.0.1:1935
 const HLS_PUBLIC_BASE = (process.env.HLS_PUBLIC_BASE ?? 'https://127.0.0.1').replace(/\/$/, '');
 const RTMP_PUBLISH_USER = process.env.RTMP_PUBLISH_USER ?? '';
 const RTMP_PUBLISH_PASS = process.env.RTMP_PUBLISH_PASS ?? '';
+const WS_PUBLIC_URL = process.env.WS_PUBLIC_URL ?? 'wss://193.112.171.83/ws';
+const PHONE_TOKEN_FILE = '/srv/xjcam/data/phone-tokens.json';
 const sessions = new Map();
 const devices = new Map();
 const phones = new Map();
+const pairingCodes = new Map();
+const pairedPhoneTokens = new Map();
+
+function loadPairedPhoneTokens() {
+  try {
+    const values = JSON.parse(fs.readFileSync(PHONE_TOKEN_FILE, 'utf8'));
+    if (Array.isArray(values)) {
+      for (const item of values) {
+        if (typeof item?.token === 'string' && typeof item?.deviceId === 'string') {
+          pairedPhoneTokens.set(item.token, item.deviceId);
+        }
+      }
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') console.error('Unable to load paired phone tokens:', error.message);
+  }
+}
+
+function persistPairedPhoneTokens() {
+  fs.mkdirSync(path.dirname(PHONE_TOKEN_FILE), { recursive: true, mode: 0o700 });
+  const temporary = `${PHONE_TOKEN_FILE}.tmp`;
+  fs.writeFileSync(temporary, JSON.stringify(
+    Array.from(pairedPhoneTokens, ([token, deviceId]) => ({ token, deviceId })), null, 2
+  ), { mode: 0o600 });
+  fs.renameSync(temporary, PHONE_TOKEN_FILE);
+  fs.chmodSync(PHONE_TOKEN_FILE, 0o600);
+}
+
+loadPairedPhoneTokens();
 
 function safeEqual(a, b) {
   const left = Buffer.from(String(a));
@@ -27,6 +60,24 @@ function safeId(value) {
 function auth(role, token) {
   const expected = role === 'device' ? DEVICE_TOKEN : PHONE_TOKEN;
   return expected.length >= 24 && safeEqual(token, expected);
+}
+
+function issuePairingCode(deviceId) {
+  const now = Date.now();
+  for (const [code, entry] of pairingCodes) {
+    if (entry.expiresAt <= now) pairingCodes.delete(code);
+  }
+  const code = crypto.randomBytes(18).toString('base64url');
+  const expiresAt = now + 3 * 60 * 1000;
+  pairingCodes.set(code, { deviceId, expiresAt });
+  return JSON.stringify({
+    app: 'xjcam',
+    version: 1,
+    wsUrl: WS_PUBLIC_URL,
+    deviceId,
+    pairingCode: code,
+    expiresAt
+  });
 }
 function sessionKey(deviceId) { return `xjcam/${deviceId}/${crypto.randomUUID()}`; }
 
@@ -110,11 +161,40 @@ wss.on('connection', ws => {
     try { msg = JSON.parse(raw.toString()); } catch { send(ws, { type: 'error', code: 'invalid_json' }); return; }
 
     if (msg.type === 'hello') {
-      if (!['device', 'phone'].includes(msg.role) || !auth(msg.role, msg.token)) {
+      if (!['device', 'phone'].includes(msg.role)) {
         send(ws, { type: 'error', code: 'unauthorized' });
         ws.close(1008, 'unauthorized');
         return;
       }
+
+      let pairedDeviceId = null;
+      let newlyIssuedPhoneToken = null;
+      if (msg.role === 'device') {
+        if (!auth('device', msg.token)) {
+          send(ws, { type: 'error', code: 'unauthorized' });
+          ws.close(1008, 'unauthorized');
+          return;
+        }
+      } else {
+        pairedDeviceId = pairedPhoneTokens.get(String(msg.token ?? '')) ?? null;
+        const legacyPhoneAuth = auth('phone', msg.token);
+        if (!pairedDeviceId && !legacyPhoneAuth) {
+          const code = typeof msg.pairingCode === 'string' ? msg.pairingCode : '';
+          const pending = pairingCodes.get(code);
+          if (!pending || pending.expiresAt <= Date.now()) {
+            if (pending) pairingCodes.delete(code);
+            send(ws, { type: 'error', code: 'pairing_code_invalid_or_expired' });
+            ws.close(1008, 'pairing_code_invalid_or_expired');
+            return;
+          }
+          pairingCodes.delete(code);
+          pairedDeviceId = pending.deviceId;
+          newlyIssuedPhoneToken = crypto.randomBytes(32).toString('hex');
+          pairedPhoneTokens.set(newlyIssuedPhoneToken, pairedDeviceId);
+          persistPairedPhoneTokens();
+        }
+      }
+
       if (msg.role === 'device') {
         if (!safeId(msg.deviceId)) { ws.close(1008, 'invalid_device_id'); return; }
         const previous = devices.get(msg.deviceId);
@@ -133,13 +213,30 @@ wss.on('connection', ws => {
       } else {
         ws.role = 'phone';
         ws.phoneId = crypto.randomUUID();
+        ws.deviceId = pairedDeviceId;
         phones.set(ws.phoneId, ws);
-        send(ws, { type: 'welcome', heartbeatSeconds: 25, protocolVersion: 1 });
+        const welcome = { type: 'welcome', heartbeatSeconds: 25, protocolVersion: 1 };
+        if (newlyIssuedPhoneToken) {
+          welcome.phoneToken = newlyIssuedPhoneToken;
+          welcome.deviceId = pairedDeviceId;
+          welcome.paired = true;
+          send(devices.get(pairedDeviceId), { type: 'phone_paired', deviceId: pairedDeviceId });
+        } else if (pairedDeviceId) {
+          welcome.deviceId = pairedDeviceId;
+          welcome.paired = true;
+        }
+        send(ws, welcome);
       }
       return;
     }
 
     if (!ws.role) { send(ws, { type: 'error', code: 'hello_required' }); return; }
+
+    if (ws.role === 'device' && msg.type === 'pairing_create') {
+      const payload = issuePairingCode(ws.deviceId);
+      send(ws, { type: 'pairing_qr', payload, expiresInSeconds: 180 });
+      return;
+    }
 
     if (ws.role === 'phone' && msg.type === 'watch_start') {
       const activeSession = sessions.get(ws.sessionId);
@@ -148,6 +245,10 @@ wss.on('connection', ws => {
         sessions.delete(activeSession.sessionId);
       }
       if (!safeId(msg.deviceId)) { send(ws, { type: 'error', code: 'invalid_device_id' }); return; }
+      if (ws.deviceId && ws.deviceId !== msg.deviceId) {
+        send(ws, { type: 'error', code: 'device_not_bound' });
+        return;
+      }
       const device = devices.get(msg.deviceId);
       if (!device || device.readyState !== WebSocket.OPEN) {
         send(ws, { type: 'watch_error', code: 'device_offline', deviceId: msg.deviceId });
