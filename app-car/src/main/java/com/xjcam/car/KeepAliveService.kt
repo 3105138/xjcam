@@ -9,6 +9,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -22,6 +24,7 @@ class KeepAliveService : Service() {
     private var wakeReceiver: BroadcastReceiver? = null
     private var lastRecoveryAt = 0L
     private var wakeLock: PowerManager.WakeLock? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var foregroundStarted = false
 
     override fun onCreate() {
@@ -139,6 +142,42 @@ class KeepAliveService : Service() {
         } catch (error: Exception) {
             Log.e(TAG, "Unable to register dynamic wake receiver", error)
         }
+        try {
+            if (Build.VERSION.SDK_INT >= 24) {
+                val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                val callback = object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        Log.i(TAG, "Default network became available: " + network)
+                        KeepAliveScheduler.recordDiagnostic(
+                            applicationContext,
+                            "NetworkCallback: 默认网络已恢复"
+                        )
+                        // Delay briefly so DNS/routes are installed before reconnecting TLS.
+                        handler.postDelayed({
+                            requestControlRecovery("network-callback-available")
+                        }, NETWORK_RECOVERY_DELAY_MS)
+                    }
+
+                    override fun onLost(network: Network) {
+                        Log.w(TAG, "Default network lost: " + network)
+                        KeepAliveScheduler.recordDiagnostic(
+                            applicationContext,
+                            "NetworkCallback: 默认网络断开"
+                        )
+                    }
+                }
+                manager.registerDefaultNetworkCallback(callback)
+                networkCallback = callback
+                Log.i(TAG, "Default NetworkCallback registered")
+            }
+        } catch (error: Exception) {
+            Log.e(TAG, "Unable to register NetworkCallback", error)
+            KeepAliveScheduler.recordDiagnostic(
+                applicationContext,
+                "NetworkCallback 注册失败: " + error.javaClass.simpleName
+            )
+        }
+
     }
 
     private fun requestControlRecovery(reason: String) {
@@ -200,6 +239,13 @@ class KeepAliveService : Service() {
     override fun onDestroy() {
         wakeReceiver?.let { runCatching { unregisterReceiver(it) } }
         wakeReceiver = null
+        networkCallback?.let { callback ->
+            runCatching {
+                val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                manager.unregisterNetworkCallback(callback)
+            }
+        }
+        networkCallback = null
         handler.removeCallbacksAndMessages(null)
         wakeLock?.let { lock -> runCatching { if (lock.isHeld) lock.release() } }
         wakeLock = null
@@ -219,5 +265,6 @@ class KeepAliveService : Service() {
         private const val NOTIFICATION_ID = 7312
         private const val RECOVERY_COOLDOWN_MS = 5_000L
         private const val WAKE_LOCK_HOLD_MS = 8_000L
+        private const val NETWORK_RECOVERY_DELAY_MS = 2_000L
     }
 }

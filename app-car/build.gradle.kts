@@ -15,8 +15,8 @@ android {
         applicationId = "com.xjcam.car"
         minSdk = 26
         targetSdk = 34
-        versionCode = 20
-        versionName = "0.4.7-multi-wake-fallback"
+        versionCode = 21
+        versionName = "0.4.8-network-wake-fallback"
     }
 
     compileOptions {
