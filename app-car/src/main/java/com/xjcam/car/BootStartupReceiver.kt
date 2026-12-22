@@ -3,14 +3,12 @@ package com.xjcam.car
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.util.Log
 
 /**
- * Mirrors LingShi's boot/wake entry point:
- * - restore the unique WorkManager watchdog;
- * - bring up the :core keep-alive process;
- * - recover the recorder/signaling service on real wake/resume events.
+ * Mirrors LingShi's boot/wake entry point.
+ * It restores WorkManager and starts the persistent :core keep-alive process.
+ * It never opens the camera directly from a boot/wake broadcast.
  */
 class BootStartupReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
@@ -18,23 +16,14 @@ class BootStartupReceiver : BroadcastReceiver() {
         if (action !in HANDLED_ACTIONS) return
 
         Log.i(TAG, "System event received: " + action)
-
-        // WorkManager owns its RescheduleReceiver. Scheduling the unique periodic
-        // request is what causes WorkManager to enable and manage that component.
+        KeepAliveScheduler.ensureBootReceiverEnabled(context)
         KeepAliveScheduler.ensureWatchdogScheduled(context)
 
-        // Start the independent :core process before asking the camera pipeline
-        // to recover. The service catches and logs FGS policy denials.
-        KeepAliveScheduler.startKeepAliveService(context, "broadcast:" + action)
-
-        if (action in RECOVERY_ACTIONS) {
-            val serviceAction = if (action in BOOT_ACTIONS) {
-                XjcamRecorderService.ACTION_BOOT_START
-            } else {
-                XjcamRecorderService.ACTION_WAKE_RECOVER
-            }
-            KeepAliveScheduler.requestRecorderRecovery(context, serviceAction, action)
-        }
+        KeepAliveScheduler.startKeepAliveService(
+            context,
+            "broadcast:" + action,
+            recoverControlSession = action in RECOVERY_ACTIONS && action !in BOOT_ACTIONS
+        )
     }
 
     companion object {
@@ -46,7 +35,7 @@ class BootStartupReceiver : BroadcastReceiver() {
             ACTION_QUICKBOOT_POWERON
         )
 
-        private val RECOVERY_ACTIONS = BOOT_ACTIONS + setOf(
+        private val RECOVERY_ACTIONS = setOf(
             Intent.ACTION_SCREEN_ON,
             Intent.ACTION_USER_PRESENT,
             Intent.ACTION_USER_UNLOCKED,
@@ -72,7 +61,7 @@ class BootStartupReceiver : BroadcastReceiver() {
             ACTION_BLUETOOTH_ACL_CONNECTED
         )
 
-        private val HANDLED_ACTIONS = RECOVERY_ACTIONS + setOf(
+        private val HANDLED_ACTIONS = RECOVERY_ACTIONS + BOOT_ACTIONS + setOf(
             Intent.ACTION_SCREEN_OFF,
             Intent.ACTION_POWER_DISCONNECTED,
             Intent.ACTION_BATTERY_LOW,

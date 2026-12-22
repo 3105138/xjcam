@@ -37,6 +37,8 @@ class KeepAliveService : Service() {
             return
         }
 
+        ensureRecorderControlService("keepalive-onCreate")
+
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
@@ -90,10 +92,11 @@ class KeepAliveService : Service() {
                 .build()
 
             if (Build.VERSION.SDK_INT >= 29) {
-                val serviceTypes =
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA or
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-                startForeground(NOTIFICATION_ID, notification, serviceTypes)
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                )
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
@@ -135,10 +138,26 @@ class KeepAliveService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val reason = intent?.getStringExtra(EXTRA_REASON) ?: "keepalive-onStartCommand"
+        ensureRecorderControlService(reason)
         if (intent?.action == ACTION_WAKE_RECOVER) {
-            requestCameraRecovery(intent.getStringExtra(EXTRA_REASON) ?: "service-start-intent")
+            requestCameraRecovery(reason)
         }
         return START_STICKY
+    }
+
+    private fun ensureRecorderControlService(reason: String) {
+        val serviceIntent = Intent(this, XjcamRecorderService::class.java).apply {
+            action = XjcamRecorderService.ACTION_BOOT_START
+            putExtra(XjcamRecorderService.EXTRA_CAMERA_IDS, "1")
+            putExtra(EXTRA_REASON, reason)
+        }
+        try {
+            startService(serviceIntent)
+            Log.i(TAG, "Started :core recorder/control service; reason=" + reason)
+        } catch (error: Exception) {
+            Log.e(TAG, "Unable to start :core recorder/control service", error)
+        }
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
