@@ -15,8 +15,8 @@ android {
         applicationId = "com.xjcam.car"
         minSdk = 26
         targetSdk = 34
-        versionCode = 19
-        versionName = "0.4.6-lingzhi-lifecycle"
+        versionCode = 20
+        versionName = "0.4.7-multi-wake-fallback"
     }
 
     compileOptions {

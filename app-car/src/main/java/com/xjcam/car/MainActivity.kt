@@ -180,7 +180,9 @@ class MainActivity : Activity() {
 
         railContent.addView(railButton("重新扫描摄像头") { scanCameras() })
         railContent.addView(railButton("复制诊断报告") {
-            val value = lastReport?.toString(2) ?: reportView.text.toString()
+            val value = (lastReport?.toString(2) ?: reportView.text.toString()) +
+                "\n\n===== XJCam 唤醒诊断（最近30条）=====\n" +
+                KeepAliveScheduler.readDiagnostics(this@MainActivity)
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             clipboard.setPrimaryClip(ClipData.newPlainText("XJCam Camera2 report", value))
             statusView.text = "诊断报告已复制"

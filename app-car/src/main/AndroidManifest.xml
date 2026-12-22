@@ -107,6 +107,10 @@
             android:foregroundServiceType="camera" />
 
         <receiver
+            android:name=".WakeAlarmReceiver"
+            android:enabled="true"
+            android:exported="false" />
+        <receiver
             android:name=".ExternalCommandReceiver"
             android:enabled="true"
             android:exported="true">

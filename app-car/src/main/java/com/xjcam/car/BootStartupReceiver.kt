@@ -7,26 +7,38 @@ import android.content.Intent
 import android.util.Log
 
 /**
- * Static event entry matching LingShi BootReceiver:
- * every recognized event enters the shared keep-alive function first;
- * adapter-specific recovery is handled afterward.
+ * Main OEM event entry. Known wake/resume actions bypass the screen-interactive
+ * gate and attempt service startup even when the display remains black.
  */
 class BootStartupReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
         if (action !in HANDLED_ACTIONS) return
 
-        Log.i(TAG, "System event received: " + action)
+        val interactive = KeepAliveScheduler.isInteractive(context)
+        val wakeAction = action in NON_INTERACTIVE_WAKE_ACTIONS
+        KeepAliveScheduler.recordDiagnostic(
+            context,
+            "收到广播: " + action + ", interactive=" + interactive
+        )
+        Log.i(TAG, "System event received: " + action + " interactive=" + interactive)
+
         KeepAliveScheduler.ensureBootReceiverEnabled(context)
         KeepAliveScheduler.ensureWatchdogScheduled(context)
 
-        // LingShi calls its single keep-alive helper before special Bluetooth
-        // handling. The scheduler's interactive gate prevents starting while asleep.
-        KeepAliveScheduler.startKeepAliveService(
-            context,
-            "broadcast:" + action,
-            recoverControlSession = action in RECOVERY_ACTIONS
-        )
+        if (action !in NON_RECOVERY_ACTIONS) {
+            val started = KeepAliveScheduler.startKeepAliveService(
+                context,
+                "broadcast:" + action,
+                recoverControlSession = action in RECOVERY_ACTIONS,
+                force = wakeAction,
+                allowNonInteractive = wakeAction || action in BOOT_ACTIONS
+            )
+            KeepAliveScheduler.recordDiagnostic(
+                context,
+                "广播启动请求结果: " + action + " -> " + started
+            )
+        }
 
         if (action == ACTION_BLUETOOTH_STATE_CHANGED) {
             val state = intent.getIntExtra(
@@ -48,11 +60,7 @@ class BootStartupReceiver : BroadcastReceiver() {
             ACTION_QUICKBOOT_POWERON
         )
 
-        private val RECOVERY_ACTIONS = setOf(
-            Intent.ACTION_SCREEN_ON,
-            Intent.ACTION_USER_PRESENT,
-            Intent.ACTION_USER_UNLOCKED,
-            Intent.ACTION_DREAMING_STOPPED,
+        private val NON_INTERACTIVE_WAKE_ACTIONS = setOf(
             ACTION_ECARX_SYSTEM_READY,
             ACTION_ECARX_SYSTEM_UI_READY,
             ACTION_ECARX_STR_RESUME,
@@ -65,7 +73,14 @@ class BootStartupReceiver : BroadcastReceiver() {
             ACTION_GEELY_WAKEUP,
             ACTION_LYNKCO_SYSTEM_READY,
             ACTION_LYNKCO_STR_RESUME,
-            ACTION_LYNKCO_WAKEUP,
+            ACTION_LYNKCO_WAKEUP
+        )
+
+        private val RECOVERY_ACTIONS = NON_INTERACTIVE_WAKE_ACTIONS + setOf(
+            Intent.ACTION_SCREEN_ON,
+            Intent.ACTION_USER_PRESENT,
+            Intent.ACTION_USER_UNLOCKED,
+            Intent.ACTION_DREAMING_STOPPED,
             Intent.ACTION_POWER_CONNECTED,
             ACTION_CONNECTIVITY_CHANGED,
             ACTION_WIFI_STATE_CHANGED,
