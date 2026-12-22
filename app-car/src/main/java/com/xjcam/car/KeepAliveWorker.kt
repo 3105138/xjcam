@@ -17,15 +17,11 @@ class KeepAliveWorker(
             Log.i(TAG, "User explicitly exited background connection; watchdog skipped")
             return Result.success()
         }
-        if (!KeepAliveScheduler.isInteractive(applicationContext)) {
-            Log.i(TAG, "Head unit is non-interactive; watchdog defers to next wake event")
-            return Result.success()
-        }
-
         val started = KeepAliveScheduler.startKeepAliveService(
             applicationContext,
             "work-manager-watchdog",
-            force = true
+            force = true,
+            allowNonInteractive = true
         )
         return if (started) Result.success() else Result.retry()
     }

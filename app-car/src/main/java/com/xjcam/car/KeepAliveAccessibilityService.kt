@@ -15,7 +15,8 @@ class KeepAliveAccessibilityService : AccessibilityService() {
             applicationContext,
             "accessibility-service-connected",
             recoverControlSession = true,
-            force = true
+            force = true,
+            allowNonInteractive = true
         )
     }
 

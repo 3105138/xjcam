@@ -24,7 +24,8 @@ class ExternalCommandReceiver : BroadcastReceiver() {
             context,
             "external-command:$command",
             recoverControlSession = true,
-            force = true
+            force = true,
+            allowNonInteractive = true
         )
     }
 
