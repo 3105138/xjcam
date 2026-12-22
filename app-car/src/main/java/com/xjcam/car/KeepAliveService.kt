@@ -178,12 +178,17 @@ class KeepAliveService : Service() {
         if (!foregroundStarted) return START_NOT_STICKY
 
         val reason = intent?.getStringExtra(EXTRA_REASON) ?: "keepalive-onStartCommand"
-        val serviceAction = if (intent?.action == ACTION_WAKE_RECOVER) {
-            XjcamRecorderService.ACTION_WAKE_RECOVER
+        if (intent?.action == ACTION_WAKE_RECOVER) {
+            // Share the same recovery throttle as the dynamic receiver so one
+            // screen/wake broadcast cannot reset the WebSocket twice.
+            requestControlRecovery(reason)
         } else {
-            XjcamRecorderService.ACTION_BOOT_START
+            KeepAliveScheduler.requestRecorderRecovery(
+                this,
+                XjcamRecorderService.ACTION_BOOT_START,
+                reason
+            )
         }
-        KeepAliveScheduler.requestRecorderRecovery(this, serviceAction, reason)
         return START_STICKY
     }
 
