@@ -7,6 +7,10 @@ android {
     namespace = "com.xjcam.car"
     compileSdk = 35
 
+    buildFeatures {
+        aidl = true
+    }
+
     defaultConfig {
         applicationId = "com.xjcam.car"
         minSdk = 26
