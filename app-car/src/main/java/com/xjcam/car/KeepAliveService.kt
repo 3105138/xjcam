@@ -16,44 +16,115 @@ import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
 
-/**
- * LingShi-style companion process:
- * - lives in :core, independent from the UI process;
- * - is a foreground service with camera + connected-device service types;
- * - survives task removal and listens for wake/unlock events;
- * - asks the recorder/signaling service to reconnect after the head unit wakes.
- */
+/** Separate :core foreground service mirroring LingShi's KeepAliveService. */
 class KeepAliveService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var wakeReceiver: BroadcastReceiver? = null
     private var lastRecoveryAt = 0L
     private var wakeLock: PowerManager.WakeLock? = null
+    private var foregroundStarted = false
 
     override fun onCreate() {
         super.onCreate()
-        if (!startAsForeground()) {
-            Log.e(TAG, "Foreground keep-alive startup was rejected; stopping this instance")
+        foregroundStarted = startAsForeground()
+        if (!foregroundStarted) {
+            Log.e(TAG, "System rejected foreground keep-alive service; stopping instance")
             stopSelf()
             return
         }
+        registerDynamicWakeReceiver()
+        Log.i(TAG, "Background vehicle signal service is running")
+    }
 
-        ensureRecorderControlService("keepalive-onCreate")
+    private fun startAsForeground(): Boolean {
+        return try {
+            val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                manager.createNotificationChannel(
+                    NotificationChannel(
+                        CHANNEL_ID,
+                        "XJCam 后台连接",
+                        NotificationManager.IMPORTANCE_LOW
+                    ).apply {
+                        description = "保持 XJCam 车辆信号和远程连接"
+                        setShowBadge(false)
+                    }
+                )
+            }
 
+            val notification = buildNotification()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val lingzhiTypes =
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA or
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                try {
+                    startForeground(NOTIFICATION_ID, notification, lingzhiTypes)
+                    Log.i(TAG, "KeepAliveService promoted with camera|connectedDevice")
+                } catch (cameraTypeError: Exception) {
+                    // Android may reject camera type while the app is backgrounded.
+                    // Preserve the connected-device foreground service for signaling.
+                    Log.w(
+                        TAG,
+                        "Combined LingShi foreground types rejected; retrying connectedDevice",
+                        cameraTypeError
+                    )
+                    startForeground(
+                        NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                    )
+                }
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            true
+        } catch (error: Exception) {
+            Log.e(
+                TAG,
+                "startForeground failed: " + error.javaClass.simpleName + ": " + error.message,
+                error
+            )
+            false
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+        return builder
+            .setContentTitle("XJCam")
+            .setContentText("车辆信号服务运行中 · 等待手机远程查看")
+            .setSmallIcon(android.R.drawable.presence_video_online)
+            .setOngoing(true)
+            .build()
+    }
+
+    private fun registerDynamicWakeReceiver() {
         val filter = IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_USER_PRESENT)
             addAction(Intent.ACTION_USER_UNLOCKED)
             addAction(Intent.ACTION_POWER_CONNECTED)
             addAction(Intent.ACTION_POWER_DISCONNECTED)
+            addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED)
+            addAction("android.net.conn.CONNECTIVITY_CHANGE")
+            addAction("android.net.wifi.STATE_CHANGE")
         }
+
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 val action = intent.action ?: return
                 Log.i(TAG, "Dynamic system event received: " + action)
                 if (action == Intent.ACTION_SCREEN_OFF ||
-                    action == Intent.ACTION_POWER_DISCONNECTED) return
-                requestCameraRecovery(action)
+                    action == Intent.ACTION_POWER_DISCONNECTED
+                ) return
+                if (!KeepAliveScheduler.isInteractive(context)) return
+                requestControlRecovery(action)
             }
         }
         wakeReceiver = receiver
@@ -64,57 +135,23 @@ class KeepAliveService : Service() {
                 @Suppress("DEPRECATION")
                 registerReceiver(receiver, filter)
             }
-            Log.i(TAG, "LingShi-style dynamic wake receiver registered")
+            Log.i(TAG, "Dynamic screen/network receiver registered")
         } catch (error: Exception) {
             Log.e(TAG, "Unable to register dynamic wake receiver", error)
         }
     }
 
-    private fun startAsForeground(): Boolean {
-        return try {
-            val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                manager.createNotificationChannel(
-                    NotificationChannel(CHANNEL_ID, "XJCam 后台连接", NotificationManager.IMPORTANCE_LOW)
-                )
-            }
-            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                Notification.Builder(this, CHANNEL_ID)
-            } else {
-                @Suppress("DEPRECATION")
-                Notification.Builder(this)
-            }
-            val notification = builder
-                .setContentTitle("XJCam 后台连接")
-                .setContentText("车机唤醒后自动恢复远程连接")
-                .setSmallIcon(android.R.drawable.presence_online)
-                .setOngoing(true)
-                .build()
-
-            if (Build.VERSION.SDK_INT >= 29) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-                )
-            } else {
-                startForeground(NOTIFICATION_ID, notification)
-            }
-            true
-        } catch (error: Exception) {
-            Log.e(TAG, "startForeground failed: " + error.javaClass.simpleName + ": " + error.message, error)
-            false
-        }
-    }
-
-    private fun requestCameraRecovery(reason: String) {
+    private fun requestControlRecovery(reason: String) {
         val now = System.currentTimeMillis()
         if (now - lastRecoveryAt < RECOVERY_COOLDOWN_MS) return
         lastRecoveryAt = now
 
-        runCatching {
+        try {
             val power = getSystemService(POWER_SERVICE) as PowerManager
-            val lock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "XJCam:WakeRecovery")
+            val lock = power.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "XJCam:WakeRecovery"
+            )
             lock.setReferenceCounted(false)
             lock.acquire(WAKE_LOCK_HOLD_MS)
             wakeLock?.let { old -> if (old.isHeld) old.release() }
@@ -125,11 +162,11 @@ class KeepAliveService : Service() {
                     if (wakeLock === lock) wakeLock = null
                 }
             }, WAKE_LOCK_HOLD_MS - 500L)
-        }.onFailure {
-            Log.w(TAG, "Could not acquire short wake lock: " + it.message)
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not acquire short wake lock", error)
         }
 
-        Log.i(TAG, "Requesting recorder/signaling recovery after: " + reason)
+        Log.i(TAG, "Requesting control-session recovery after: " + reason)
         KeepAliveScheduler.requestRecorderRecovery(
             this,
             XjcamRecorderService.ACTION_WAKE_RECOVER,
@@ -138,30 +175,19 @@ class KeepAliveService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!foregroundStarted) return START_NOT_STICKY
+
         val reason = intent?.getStringExtra(EXTRA_REASON) ?: "keepalive-onStartCommand"
-        ensureRecorderControlService(reason)
-        if (intent?.action == ACTION_WAKE_RECOVER) {
-            requestCameraRecovery(reason)
+        val serviceAction = if (intent?.action == ACTION_WAKE_RECOVER) {
+            XjcamRecorderService.ACTION_WAKE_RECOVER
+        } else {
+            XjcamRecorderService.ACTION_BOOT_START
         }
+        KeepAliveScheduler.requestRecorderRecovery(this, serviceAction, reason)
         return START_STICKY
     }
 
-    private fun ensureRecorderControlService(reason: String) {
-        val serviceIntent = Intent(this, XjcamRecorderService::class.java).apply {
-            action = XjcamRecorderService.ACTION_BOOT_START
-            putExtra(XjcamRecorderService.EXTRA_CAMERA_IDS, "1")
-            putExtra(EXTRA_REASON, reason)
-        }
-        try {
-            startService(serviceIntent)
-            Log.i(TAG, "Started :core recorder/control service; reason=" + reason)
-        } catch (error: Exception) {
-            Log.e(TAG, "Unable to start :core recorder/control service", error)
-        }
-    }
-
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // WorkManager's unique periodic request is the recovery safety net.
         KeepAliveScheduler.ensureWatchdogScheduled(applicationContext)
         super.onTaskRemoved(rootIntent)
     }
@@ -172,6 +198,7 @@ class KeepAliveService : Service() {
         handler.removeCallbacksAndMessages(null)
         wakeLock?.let { lock -> runCatching { if (lock.isHeld) lock.release() } }
         wakeLock = null
+        Log.w(TAG, "Background vehicle signal service destroyed")
         super.onDestroy()
     }
 
@@ -180,6 +207,7 @@ class KeepAliveService : Service() {
     companion object {
         const val ACTION_WAKE_RECOVER = "com.xjcam.car.KEEPALIVE_WAKE_RECOVER"
         const val EXTRA_REASON = "wake_reason"
+        const val EXTRA_RESTORE_STATUS_ICON = "restore_status_icon"
 
         private const val TAG = "XJCamKeepAlive"
         private const val CHANNEL_ID = "xjcam_keep_alive"

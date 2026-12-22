@@ -1,14 +1,15 @@
 package com.xjcam.car
 
+import android.bluetooth.BluetoothAdapter
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
 
 /**
- * Mirrors LingShi's boot/wake entry point.
- * It restores WorkManager and starts the persistent :core keep-alive process.
- * It never opens the camera directly from a boot/wake broadcast.
+ * Static event entry matching LingShi BootReceiver:
+ * every recognized event enters the shared keep-alive function first;
+ * adapter-specific recovery is handled afterward.
  */
 class BootStartupReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
@@ -19,11 +20,23 @@ class BootStartupReceiver : BroadcastReceiver() {
         KeepAliveScheduler.ensureBootReceiverEnabled(context)
         KeepAliveScheduler.ensureWatchdogScheduled(context)
 
+        // LingShi calls its single keep-alive helper before special Bluetooth
+        // handling. The scheduler's interactive gate prevents starting while asleep.
         KeepAliveScheduler.startKeepAliveService(
             context,
             "broadcast:" + action,
-            recoverControlSession = action in RECOVERY_ACTIONS && action !in BOOT_ACTIONS
+            recoverControlSession = action in RECOVERY_ACTIONS
         )
+
+        if (action == ACTION_BLUETOOTH_STATE_CHANGED) {
+            val state = intent.getIntExtra(
+                BluetoothAdapter.EXTRA_STATE,
+                BluetoothAdapter.ERROR
+            )
+            if (state == BluetoothAdapter.STATE_ON) {
+                KeepAliveScheduler.scheduleBluetoothRecovery(context, action)
+            }
+        }
     }
 
     companion object {
@@ -56,12 +69,11 @@ class BootStartupReceiver : BroadcastReceiver() {
             Intent.ACTION_POWER_CONNECTED,
             ACTION_CONNECTIVITY_CHANGED,
             ACTION_WIFI_STATE_CHANGED,
-            ACTION_BLUETOOTH_STATE_CHANGED,
             ACTION_BLUETOOTH_CONNECTION_CHANGED,
             ACTION_BLUETOOTH_ACL_CONNECTED
         )
 
-        private val HANDLED_ACTIONS = RECOVERY_ACTIONS + BOOT_ACTIONS + setOf(
+        private val NON_RECOVERY_ACTIONS = setOf(
             Intent.ACTION_SCREEN_OFF,
             Intent.ACTION_POWER_DISCONNECTED,
             Intent.ACTION_BATTERY_LOW,
@@ -73,6 +85,9 @@ class BootStartupReceiver : BroadcastReceiver() {
             Intent.ACTION_LOCALE_CHANGED,
             Intent.ACTION_AIRPLANE_MODE_CHANGED
         )
+
+        private val HANDLED_ACTIONS = RECOVERY_ACTIONS + BOOT_ACTIONS +
+            NON_RECOVERY_ACTIONS + setOf(ACTION_BLUETOOTH_STATE_CHANGED)
 
         private const val ACTION_QUICKBOOT_POWERON = "android.intent.action.QUICKBOOT_POWERON"
         private const val ACTION_ECARX_SYSTEM_READY = "com.ecarx.intent.action.SYSTEM_READY"
@@ -90,9 +105,12 @@ class BootStartupReceiver : BroadcastReceiver() {
         private const val ACTION_LYNKCO_WAKEUP = "com.lynkco.intent.action.WAKEUP"
         private const val ACTION_CONNECTIVITY_CHANGED = "android.net.conn.CONNECTIVITY_CHANGE"
         private const val ACTION_WIFI_STATE_CHANGED = "android.net.wifi.STATE_CHANGE"
-        private const val ACTION_BLUETOOTH_STATE_CHANGED = "android.bluetooth.adapter.action.STATE_CHANGED"
-        private const val ACTION_BLUETOOTH_CONNECTION_CHANGED = "android.bluetooth.adapter.action.CONNECTION_STATE_CHANGED"
-        private const val ACTION_BLUETOOTH_ACL_CONNECTED = "android.bluetooth.device.action.ACL_CONNECTED"
-        private const val ACTION_BLUETOOTH_ACL_DISCONNECTED = "android.bluetooth.device.action.ACL_DISCONNECTED"
+        private const val ACTION_BLUETOOTH_STATE_CHANGED = BluetoothAdapter.ACTION_STATE_CHANGED
+        private const val ACTION_BLUETOOTH_CONNECTION_CHANGED =
+            BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED
+        private const val ACTION_BLUETOOTH_ACL_CONNECTED =
+            "android.bluetooth.device.action.ACL_CONNECTED"
+        private const val ACTION_BLUETOOTH_ACL_DISCONNECTED =
+            "android.bluetooth.device.action.ACL_DISCONNECTED"
     }
 }

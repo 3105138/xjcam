@@ -69,6 +69,7 @@ class XjcamRecorderService : Service() {
     private var rotatePending = false
     private var cameraStartInProgress = false
     private var pendingRemoteStartMessage: JSONObject? = null
+    private var cameraRecoveryAttempts = 0
 
     private val vehiclePollTask = object : Runnable {
         override fun run() {
@@ -279,6 +280,7 @@ class XjcamRecorderService : Service() {
             }
             stream = newStream
             cameraStartInProgress = false
+            cameraRecoveryAttempts = 0
             connectControlSocketIfConfigured()
             startPendingPreviewIfReady()
             if (startRecording) {
@@ -294,11 +296,27 @@ class XjcamRecorderService : Service() {
             }
         } catch (e: Exception) {
             cameraStartInProgress = false
-            rejectPendingRemoteStart("camera_start_failed")
-            updateStatus("启动视频管线失败：" + e.javaClass.simpleName + ": " + e.message)
             stream?.release()
             stream = null
             stopForeground(STOP_FOREGROUND_REMOVE)
+
+            // LingShi ships a CameraRecoveryActivity for this restricted case.
+            // Use it only when Android explicitly rejects camera foreground
+            // promotion; after the temporary visible page resumes, retry once.
+            if (e is SecurityException &&
+                cameraRecoveryAttempts == 0 &&
+                CameraRecoveryActivity.request(this, 8)
+            ) {
+                cameraRecoveryAttempts++
+                updateStatus("系统暂时限制后台摄像头启动，正在恢复前台权限后重试…")
+                mainHandler.postDelayed({
+                    startPipeline(intent, startRecording)
+                }, 900L)
+                return
+            }
+
+            rejectPendingRemoteStart("camera_start_failed")
+            updateStatus("启动视频管线失败：" + e.javaClass.simpleName + ": " + e.message)
         }
     }
 
@@ -383,7 +401,8 @@ class XjcamRecorderService : Service() {
                     .apply()
                 mainHandler.post {
                     enrollmentInProgress = false
-                    if (stream == null) return@post
+                    // Control-only startup intentionally has no camera stream.
+                    // Registration must always continue to WebSocket authentication.
                     deviceId = newDeviceId
                     updateStatus("车机注册成功，正在建立服务器连接…")
                     connectControlSocket(SERVER_WS_URL, newToken)
