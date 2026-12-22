@@ -9,7 +9,6 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
-import android.os.Binder
 import android.os.Looper
 import android.os.Environment
 import android.view.Surface
@@ -68,6 +67,8 @@ class XjcamRecorderService : Service() {
     private var lastAutoStatus = ""
     private var recordingSessionActive = false
     private var rotatePending = false
+    private var cameraStartInProgress = false
+    private var pendingRemoteStartMessage: JSONObject? = null
 
     private val vehiclePollTask = object : Runnable {
         override fun run() {
@@ -95,70 +96,94 @@ class XjcamRecorderService : Service() {
         }
     }
 
-    inner class LocalBinder : Binder() {
-        fun startPreview(surface: Surface, width: Int, height: Int) {
-            if (!surface.isValid) throw IllegalArgumentException("预览 Surface 已失效")
-            val current = stream
-            if (current == null) {
+    private val remoteBinder = object : ICarRecorder.Stub() {
+        override fun startPreview(surface: Surface, width: Int, height: Int) {
+            mainHandler.post {
+                if (!surface.isValid || width <= 0 || height <= 0) {
+                    updateStatus("预览 Surface 无效")
+                    return@post
+                }
                 pendingPreviewSurface = surface
                 pendingPreviewWidth = width
                 pendingPreviewHeight = height
-                updateStatus("显示窗口已就绪，等待共享视频管线初始化")
-                return
+                val current = stream
+                if (current == null) {
+                    startPipeline(Intent().putExtra(EXTRA_CAMERA_IDS, "1"), startRecording = false)
+                } else if (!current.isOnPreview) {
+                    runCatching { current.startPreview(surface, width, height) }
+                        .onFailure { updateStatus("启动共享预览失败：" + it.message) }
+                }
             }
-            if (!current.isOnPreview) current.startPreview(surface, width, height)
         }
 
-        fun stopPreview() {
-            pendingPreviewSurface = null
-            pendingPreviewWidth = 0
-            pendingPreviewHeight = 0
-            runCatching { if (stream?.isOnPreview == true) stream?.stopPreview() }
+        override fun stopPreview() {
+            mainHandler.post {
+                pendingPreviewSurface = null
+                pendingPreviewWidth = 0
+                pendingPreviewHeight = 0
+                runCatching { if (stream?.isOnPreview == true) stream?.stopPreview() }
+            }
         }
 
-        fun stopRecording() = stopRecordingInternal()
+        override fun stopRecording() {
+            mainHandler.post { stopRecordingInternal() }
+        }
 
-        fun requestPairingQr() {
-            sendSocket(JSONObject().put("type", "pairing_create"))
+        override fun requestPairingQr() {
+            mainHandler.post {
+                connectControlSocketIfConfigured()
+                sendSocket(JSONObject().put("type", "pairing_create"))
+            }
         }
     }
-    private val localBinder = LocalBinder()
 
-    override fun onBind(intent: Intent?): IBinder = localBinder
+    override fun onBind(intent: Intent?): IBinder = remoteBinder
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_PREVIEW_START, ACTION_BOOT_START ->
-                startPipeline(intent ?: Intent().putExtra(EXTRA_CAMERA_IDS, "1"), startRecording = false)
+            ACTION_PREVIEW_START -> startPipeline(intent, startRecording = false)
+            ACTION_BOOT_START -> startControlSessionOnly(
+                intent.getStringExtra(KeepAliveService.EXTRA_REASON) ?: "boot-start"
+            )
             ACTION_WAKE_RECOVER -> {
-                if (stream == null) {
-                    startPipeline(Intent().putExtra(EXTRA_CAMERA_IDS, "1"), startRecording = false)
-                } else {
-                    // A stale WebSocket can remain non-null after the vehicle modem
-                    // drops during sleep. Force a fresh authenticated control session.
-                    socket?.cancel()
-                    socket = null
-                    connectControlSocketIfConfigured()
-                    updateStatus("检测到车机唤醒，正在恢复服务器连接")
-                }
+                socket?.cancel()
+                socket = null
+                startControlSessionOnly(
+                    intent.getStringExtra(KeepAliveService.EXTRA_REASON) ?: "vehicle-wake"
+                )
+                updateStatus("检测到车机唤醒，正在恢复服务器连接")
             }
             ACTION_START -> startPipeline(intent, startRecording = true)
             ACTION_STOP -> stopEverything()
-            null -> startPipeline(Intent().putExtra(EXTRA_CAMERA_IDS, "1"), startRecording = false)
+            null -> startControlSessionOnly("sticky-service-restart")
             else -> if (stream == null) stopSelf()
         }
         // Recreate the background service if Android reclaims its process.
         return START_STICKY
     }
 
+    private fun startControlSessionOnly(reason: String) {
+        deviceId = getSharedPreferences(IDENTITY_PREFS, MODE_PRIVATE)
+            .getString(KEY_DEVICE_ID, "").orEmpty().ifBlank { deviceId }
+        connectControlSocketIfConfigured()
+        android.util.Log.i("XJCamCore", "Control session started without camera; reason=" + reason)
+        updateStatus("车机后台控制连接已启动，等待手机远程查看")
+    }
+
     private fun startPipeline(intent: Intent, startRecording: Boolean) {
-        startForegroundCompat()
+        cameraStartInProgress = true
         mainHandler.removeCallbacks(vehiclePollTask)
         mainHandler.post(vehiclePollTask)
         deviceId = intent.getStringExtra(EXTRA_DEVICE_ID).orEmpty().ifBlank { deviceId }
         if (stream != null) {
+            cameraStartInProgress = false
             connectControlSocketIfConfigured()
             if (startRecording) startRecordingInternal()
+            val queuedRemoteStart = pendingRemoteStartMessage
+            if (queuedRemoteStart != null) {
+                pendingRemoteStartMessage = null
+                mainHandler.post { handleStartPush(queuedRemoteStart) }
+            }
             return
         }
 
@@ -235,6 +260,8 @@ class XjcamRecorderService : Service() {
         }
 
         try {
+            // Camera foreground mode begins only when camera capture is actually required.
+            startForegroundCompat()
             val newStream = RtmpStream(this, checker, videoSource, NoAudioSource())
             // Verify the RTMPS server certificate against the configured IP address.
             (newStream.getStreamClient() as? RtmpStreamClient)?.setTlsHostVerification(true)
@@ -243,13 +270,15 @@ class XjcamRecorderService : Service() {
             )
             val audioReady = newStream.prepareAudio(44_100, true, 64_000)
             if (!videoReady || !audioReady) {
+                cameraStartInProgress = false
+                rejectPendingRemoteStart("encoder_prepare_failed")
                 updateStatus("硬件编码器初始化失败：video=" + videoReady + " audio=" + audioReady)
                 newStream.release()
                 stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
                 return
             }
             stream = newStream
+            cameraStartInProgress = false
             connectControlSocketIfConfigured()
             startPendingPreviewIfReady()
             if (startRecording) {
@@ -258,12 +287,18 @@ class XjcamRecorderService : Service() {
             } else {
                 updateStatus("四画面预览管线已就绪，等待显示窗口")
             }
+            val queuedRemoteStart = pendingRemoteStartMessage
+            if (queuedRemoteStart != null) {
+                pendingRemoteStartMessage = null
+                mainHandler.post { handleStartPush(queuedRemoteStart) }
+            }
         } catch (e: Exception) {
+            cameraStartInProgress = false
+            rejectPendingRemoteStart("camera_start_failed")
             updateStatus("启动视频管线失败：" + e.javaClass.simpleName + ": " + e.message)
             stream?.release()
             stream = null
             stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
         }
     }
 
@@ -359,7 +394,7 @@ class XjcamRecorderService : Service() {
 
     private fun scheduleServerReconnect() {
         mainHandler.postDelayed({
-            if (stream != null && socket == null && !enrollmentInProgress) {
+            if (socket == null && !enrollmentInProgress) {
                 connectControlSocketIfConfigured()
             }
         }, SERVER_RECONNECT_DELAY_MS)
@@ -635,6 +670,19 @@ class XjcamRecorderService : Service() {
         })
     }
 
+    private fun rejectPendingRemoteStart(reason: String) {
+        val pending = pendingRemoteStartMessage
+        pendingRemoteStartMessage = null
+        val session = pending?.optString("sessionId").orEmpty()
+        if (session.isNotBlank()) {
+            sendSocket(
+                JSONObject().put("type", "push_stopped")
+                    .put("sessionId", session)
+                    .put("reason", reason)
+            )
+        }
+    }
+
     private fun handleStartPush(message: JSONObject) {
         val session = message.optString("sessionId")
         val url = message.optString("pushUrl")
@@ -642,7 +690,16 @@ class XjcamRecorderService : Service() {
             updateStatus("服务器下发的推流会话无效")
             return
         }
-        val current = stream ?: return
+        val current = stream
+        if (current == null) {
+            if (pendingRemoteStartMessage?.optString("sessionId") == session) return
+            pendingRemoteStartMessage = JSONObject(message.toString())
+            if (!cameraStartInProgress) {
+                updateStatus("手机已请求远程查看，正在按需打开摄像头")
+                startPipeline(Intent().putExtra(EXTRA_CAMERA_IDS, "1"), startRecording = false)
+            }
+            return
+        }
         // Ignore duplicate requests for the same session. If a different start
         // is already being negotiated, reject it explicitly instead of leaving
         // the phone waiting forever.
@@ -763,20 +820,25 @@ class XjcamRecorderService : Service() {
         socket?.send(message.toString())
     }
 
+    private fun ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, "XingJianCam 录像", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+    }
+
     private fun updateStatus(message: String) {
         statusText = message
+        ensureNotificationChannel()
         val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         manager.notify(NOTIFICATION_ID, buildNotification())
         sendBroadcast(Intent(ACTION_STATUS).setPackage(packageName).putExtra(EXTRA_STATUS, message))
     }
 
     private fun startForegroundCompat() {
-        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            manager.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "XingJianCam 录像", NotificationManager.IMPORTANCE_LOW)
-            )
-        }
+        ensureNotificationChannel()
         val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= 29) {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA)
@@ -801,6 +863,8 @@ class XjcamRecorderService : Service() {
     }
 
     private fun stopEverything() {
+        cameraStartInProgress = false
+        pendingRemoteStartMessage = null
         mainHandler.removeCallbacks(rotateTask)
         mainHandler.removeCallbacks(vehiclePollTask)
         runCatching { vehicleSignalReader?.close() }

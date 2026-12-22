@@ -49,7 +49,7 @@ class MainActivity : Activity() {
     private var previewSurfaceHeight = 0
     private var activityResumed = false
     private var lastReport: JSONObject? = null
-    private var recorderBinder: XjcamRecorderService.LocalBinder? = null
+    private var recorderBinder: ICarRecorder? = null
     private var serviceBound = false
     private var previewEnabled = true
     private var recordingActive = false
@@ -59,7 +59,7 @@ class MainActivity : Activity() {
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            recorderBinder = service as? XjcamRecorderService.LocalBinder
+            recorderBinder = ICarRecorder.Stub.asInterface(service)
             serviceBound = recorderBinder != null
             startSharedPreviewIfReady()
         }
