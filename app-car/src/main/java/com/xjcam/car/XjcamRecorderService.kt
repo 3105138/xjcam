@@ -168,6 +168,10 @@ class XjcamRecorderService : Service() {
             .getString(KEY_DEVICE_ID, "").orEmpty().ifBlank { deviceId }
         connectControlSocketIfConfigured()
         android.util.Log.i("XJCamCore", "Control session started without camera; reason=" + reason)
+        KeepAliveScheduler.recordDiagnostic(
+            this,
+            "Recorder 控制进程启动: " + reason + ", deviceIdSaved=" + deviceId.isNotBlank()
+        )
         updateStatus("车机后台控制连接已启动，等待手机远程查看")
     }
 
@@ -652,6 +656,10 @@ class XjcamRecorderService : Service() {
         }
         socket = httpClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                KeepAliveScheduler.recordDiagnostic(
+                    this@XjcamRecorderService,
+                    "WebSocket TCP/TLS 已建立，正在发送设备认证"
+                )
                 sendSocket(JSONObject()
                     .put("type", "hello")
                     .put("role", "device")
@@ -663,7 +671,13 @@ class XjcamRecorderService : Service() {
             override fun onMessage(webSocket: WebSocket, text: String) {
                 val message = runCatching { JSONObject(text) }.getOrNull() ?: return
                 when (message.optString("type")) {
-                    "welcome" -> updateStatus("设备已上线，等待手机远程查看")
+                    "welcome" -> {
+                        KeepAliveScheduler.recordDiagnostic(
+                            this@XjcamRecorderService,
+                            "服务器已认证设备，设备在线"
+                        )
+                        updateStatus("设备已上线，等待手机远程查看")
+                    }
                     "pairing_qr" -> sendBroadcast(
                         Intent(ACTION_PAIRING_QR).setPackage(packageName)
                             .putExtra(EXTRA_PAIRING_PAYLOAD, message.optString("payload"))
@@ -677,12 +691,21 @@ class XjcamRecorderService : Service() {
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 if (socket === webSocket) socket = null
+                KeepAliveScheduler.recordDiagnostic(
+                    this@XjcamRecorderService,
+                    "WebSocket 连接失败: " + t.javaClass.simpleName + ": " + t.message +
+                        ", http=" + (response?.code ?: -1)
+                )
                 updateStatus("信令连接失败：" + t.message + "，稍后自动重连")
                 scheduleServerReconnect()
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (socket === webSocket) socket = null
+                KeepAliveScheduler.recordDiagnostic(
+                    this@XjcamRecorderService,
+                    "WebSocket 已关闭: code=" + code + ", reason=" + reason
+                )
                 updateStatus("信令连接已关闭：" + reason + "，稍后自动重连")
                 scheduleServerReconnect()
             }

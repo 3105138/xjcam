@@ -32,9 +32,14 @@ class KeepAliveService : Service() {
         foregroundStarted = startAsForeground()
         if (!foregroundStarted) {
             Log.e(TAG, "System rejected foreground keep-alive service; stopping instance")
+            KeepAliveScheduler.recordDiagnostic(
+                this,
+                "KeepAliveService 创建失败: 无法进入前台服务"
+            )
             stopSelf()
             return
         }
+        KeepAliveScheduler.recordDiagnostic(this, "KeepAliveService 已进入前台服务")
         registerDynamicWakeReceiver()
         Log.i(TAG, "Background vehicle signal service is running")
     }
@@ -71,6 +76,11 @@ class KeepAliveService : Service() {
                         "Combined LingShi foreground types rejected; retrying connectedDevice",
                         cameraTypeError
                     )
+                    KeepAliveScheduler.recordDiagnostic(
+                        this,
+                        "camera|connectedDevice 前台类型被系统拒绝，改用 connectedDevice: " +
+                            cameraTypeError.javaClass.simpleName
+                    )
                     startForeground(
                         NOTIFICATION_ID,
                         notification,
@@ -86,6 +96,11 @@ class KeepAliveService : Service() {
                 TAG,
                 "startForeground failed: " + error.javaClass.simpleName + ": " + error.message,
                 error
+            )
+            KeepAliveScheduler.recordDiagnostic(
+                this,
+                "KeepAliveService startForeground 最终失败: " +
+                    error.javaClass.simpleName + ": " + error.message
             )
             false
         }
@@ -206,6 +221,7 @@ class KeepAliveService : Service() {
         }
 
         Log.i(TAG, "Requesting control-session recovery after: " + reason)
+        KeepAliveScheduler.recordDiagnostic(this, "控制连接恢复触发: " + reason)
         KeepAliveScheduler.requestRecorderRecovery(
             this,
             XjcamRecorderService.ACTION_WAKE_RECOVER,
