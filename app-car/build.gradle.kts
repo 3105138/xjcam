@@ -11,8 +11,8 @@ android {
         applicationId = "com.xjcam.car"
         minSdk = 26
         targetSdk = 34
-        versionCode = 17
-        versionName = "0.4.4-lingzhi-accessibility-keepalive"
+        versionCode = 18
+        versionName = "0.4.5-lingzhi-core-process"
     }
 
     compileOptions {
